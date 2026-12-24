@@ -1636,9 +1636,11 @@ namespace NearVeil
                 return;
             }
 
-            double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999999 : (now - LastBlePacketTime).TotalSeconds;
+            double sinceBle = LastBlePacketTime == DateTime.MinValue
+                ? (now - _startedAt).TotalSeconds
+                : (now - LastBlePacketTime).TotalSeconds;
             int silentLimit = Math.Max(20, Config.BleSilentTimeoutSeconds);
-            bool hasFreshBle = sinceBle <= 14;
+            bool hasFreshBle = LastBlePacketTime != DateTime.MinValue && sinceBle <= 14;
             int rssi = EffectiveRssi;
             double userIdleSec = NativeMethods.GetUserIdleSeconds();
 
