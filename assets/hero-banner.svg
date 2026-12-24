@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#131B2E"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#22C55E"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="418" rx="17" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Top Brand -->
+  <g transform="translate(56, 48)">
+    <polygon points="22,2 40,10 38,26 22,42 6,26 4,10" fill="#172033" stroke="#3B82F6" stroke-width="2.5"/>
+    <circle cx="22" cy="21" r="6" fill="#22C55E"/>
+    <text x="58" y="31" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="34" font-weight="700" fill="#F8FAFC">NearVeil</text>
+    <rect x="218" y="8" width="184" height="28" rx="14" fill="#172554" stroke="#1D4ED8" stroke-width="1"/>
+    <text x="310" y="27" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#93C5FD">85 KB · Zero Dependencies</text>
+    <text x="0" y="72" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#94A3B8">Bluetooth proximity screen veil for Windows — walk away to hide, walk back to unlock, while background &amp; GUI tasks never stop.</text>
+  </g>
+
+  <!-- Left Box: Traditional Win+L -->
+  <g transform="translate(56, 152)">
+    <rect width="510" height="218" rx="12" fill="#131926" stroke="#334155" stroke-width="1.5"/>
+    <rect x="20" y="18" width="166" height="26" rx="13" fill="#451A1A"/>
+    <text x="103" y="36" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#FCA5A5">Standard Win+L / Dynamic Lock</text>
+    <text x="20" y="76" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#F1F5F9">Switches to Secure Desktop (LockWorkStation)</text>
+    <text x="20" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#FCA5A5">✕  Headed browser / RPA / UI automation freezes</text>
+    <text x="20" y="138" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#FCA5A5">✕  Screenshots &amp; vision-based AI agents see black screen</text>
+    <text x="20" y="166" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#FCA5A5">✕  No native phone auto-unlock when you return</text>
+    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#94A3B8">•  Requires typing PIN / password every single time</text>
+  </g>
+
+  <!-- Arrow -->
+  <g transform="translate(580, 246)">
+    <line x1="0" y1="15" x2="36" y2="15" stroke="url(#accent)" stroke-width="3" stroke-linecap="round"/>
+    <polygon points="34,7 48,15 34,23" fill="#22C55E"/>
+  </g>
+
+  <!-- Right Box: NearVeil -->
+  <g transform="translate(634, 152)">
+    <rect width="510" height="218" rx="12" fill="#101B2D" stroke="#2563EB" stroke-width="2"/>
+    <rect x="20" y="18" width="178" height="26" rx="13" fill="#052E16"/>
+    <text x="109" y="36" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#86EFAC">NearVeil · Proximity Curtain</text>
+    <text x="20" y="76" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#F8FAFC">Keeps Active Desktop Session 100% Alive</text>
+    <text x="20" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  AI agents, Playwright/Selenium &amp; GUI bots run uninterrupted</text>
+    <text x="20" y="138" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Walk away → instant veil  |  Walk back → auto-unlock</text>
+    <text x="20" y="166" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Zero phone app needed · Works with iPhone &amp; Android</text>
+    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#93C5FD">✓  Single 85 KB native C# binary · No Electron · No admin</text>
+  </g>
+</svg>

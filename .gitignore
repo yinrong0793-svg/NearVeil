@@ -1,0 +1,9 @@
+dist/
+*.log
+config.json
+*.user
+*.suo
+.vs/
+bin/
+obj/
+PROMOTION.md

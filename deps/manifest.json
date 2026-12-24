@@ -1,0 +1,17 @@
+{
+  "name": "NearVeil",
+  "runtime_dependencies": [],
+  "build_dependencies": [
+    {
+      "name": "Windows .NET Framework 4.x csc.exe",
+      "builtin": true,
+      "os": "windows"
+    },
+    {
+      "name": "Windows WinRT Bluetooth Metadata (Windows.Devices.winmd)",
+      "builtin": true,
+      "os": "windows"
+    }
+  ],
+  "external_repositories": []
+}
