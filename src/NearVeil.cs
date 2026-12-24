@@ -997,6 +997,7 @@ namespace NearVeil
         private DateTime _nextProbeTime = DateTime.MinValue;
         private DateTime _manualUnlockCooldownUntil = DateTime.MinValue;
         private DateTime _manualLockHoldUntil = DateTime.MinValue;
+        private DateTime _startedAt = DateTime.Now;
         private DateTime _lockedAt = DateTime.MinValue;
         private DateTime _awayStartedAt = DateTime.MinValue;
         private DateTime _arriveStartedAt = DateTime.MinValue;
@@ -1506,6 +1507,11 @@ namespace NearVeil
 
         private void EvaluateDistanceMode(DateTime now)
         {
+            if (LastBlePacketTime == DateTime.MinValue && (now - _startedAt).TotalSeconds < 12)
+            {
+                LastStateMessage = I18n.T("正在接收手机蓝牙信号...", "Listening for phone BLE signal...");
+                return;
+            }
             double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999999 : (now - LastBlePacketTime).TotalSeconds;
             bool hasFreshBle = sinceBle <= Math.Max(10, Config.LeaveGraceSeconds);
             int rssi = EffectiveRssi;
