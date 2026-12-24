@@ -81,13 +81,30 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## How Detection & Distance Control Work
+## How Detection, Calibration & Manual Remote Lock Work
 
-1. **Desk Close Mode (~0.5–1.5 m, Default — Recommended for Offices):** Actively scans BLE RSSI with a **6-second top-2 peak filter** (eliminates single-channel multipath dips) and **1-click Desk Calibration**. Locks when your phone moves beyond your desk range and **only unlocks when your phone returns right next to your desk** — preventing premature unlock from 10 m away in an open office.
-2. **Room (~1.5–3.5 m) & Far Range (Any Signal) Presets:** Switchable anytime for larger rooms or phones that stop advertising BLE when locked (falls back to real over-the-air `GetGattServicesAsync(Uncached)`).
-3. **LAN Wi-Fi Ping Mode (Fallback):** Monitors your phone's local network IP when Bluetooth is unavailable.
+1. **Desk Close Mode (~0.5–1.5 m, Default — Recommended for Offices):** Uses active BLE RSSI scanning with a **6-second top-2 peak filter**, active keyboard/mouse protection (`GetLastInputInfo`), and smart `BLE-GATT Uncached` liveness verification so screen-locked phones (like Xiaomi/Android idle BLE bursts) **never false-lock while sitting on your desk**.
+2. **Non-Blocking Background Calibration (`Calibrate Distance`):** Guided 30s/45s/60s calibration that lets you keep switching windows and working normally while measuring both your phone's real stationary RSSI variance and its screen-off BLE silence gap.
+3. **Manual Persistent Lock (After-Work + Remote Desktop Passthrough):** Click **Manual Lock** (or `Ctrl+Alt+Shift+L`) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to anyone standing by your monitor — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly!
+4. **Room (~1.5–3.5 m), Far Range, & LAN Wi-Fi Ping Modes:** Switchable anytime in collapsed Advanced Settings.
 
-> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±8–12 dBm due to body orientation and multipath reflection, so an exact ±5 cm cutoff at 50 cm is physically impossible without UWB/NFC hardware. Using **1-click Desk Calibration + peak filtering**, real-world office accuracy is typically **~0.5–1.2 m unlock / ~1.5–2.5 m lock**.
+> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±8–12 dBm due to body orientation and multipath reflection, so an exact ±5 cm cutoff at 50 cm is physically impossible without UWB/NFC hardware. Using **30–45s Calibration + peak filtering**, real-world office accuracy is typically **~0.5–1.2 m unlock / ~1.5–2.5 m lock**.
+
+---
+
+## Frequently Asked Questions (FAQ)
+
+### Is there a free Windows tool like NearLock (Mac) that both auto-locks and auto-unlocks with a phone?
+Yes — **NearVeil** is free, MIT open-source, requires **no phone app** (works with paired iPhone & Android), and handles both walking away (auto-veil) and returning (auto-unlock) without subscriptions or modifying Windows Credential Providers.
+
+### How do I lock my Windows screen without breaking Playwright, Selenium, RPA, or AI coding agents?
+Standard `Win+L` and Windows Dynamic Lock switch to the Secure Desktop (`WinSta0\Winlogon`), which freezes headed browser/GUI automation and turns screenshots black. NearVeil covers all monitors with a privacy curtain while keeping `WinSta0\Default` active and using `WDA_EXCLUDEFROMCAPTURE`, so both GUI automation and screen capture continue seamlessly.
+
+### Can I still use UU Remote / ToDesk / remote desktop while my office monitor looks locked?
+Yes. Use NearVeil's **Manual Lock** mode: the curtain uses Windows' `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so physical onlookers only see the dark lock screen, while DXGI/WGC remote desktop streams see and control the real desktop underneath.
+
+### Why did my Android/Xiaomi phone previously trigger locks when locked right next to the PC?
+Android/HyperOS throttles BLE advertisements into 10–25s idle bursts when the screen turns off. NearVeil v1.2+ detects active PC input, checks `BLE-GATT` liveness before locking on silence, and measures your phone's real idle gap during **Calibrate Distance** (30–60s).
 
 ### Hotkeys
 - `Ctrl + Alt + Shift + L` — Veil screen immediately
