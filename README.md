@@ -81,11 +81,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## How Detection Works
+## How Detection & Distance Control Work
 
-1. **Smart Bluetooth (Default — Recommended for iPhone & Android):** Combines passive BLE advertisement listening (instant RSSI updates, zero battery impact) with real over-the-air `BluetoothLEDevice.GetGattServicesAsync(Uncached)` fallback probing when advertisements pause. Requires 2 consecutive misses + grace period before veiling to eliminate false locks.
-2. **BLE RSSI Threshold Mode:** Set exact `Lock dBm` and `Unlock dBm` distance thresholds for fixed-MAC beacons, wearables, or continuous BLE advertisers.
+1. **Desk Close Mode (~0.5–1.5 m, Default — Recommended for Offices):** Actively scans BLE RSSI with a **6-second top-2 peak filter** (eliminates single-channel multipath dips) and **1-click Desk Calibration**. Locks when your phone moves beyond your desk range and **only unlocks when your phone returns right next to your desk** — preventing premature unlock from 10 m away in an open office.
+2. **Room (~1.5–3.5 m) & Far Range (Any Signal) Presets:** Switchable anytime for larger rooms or phones that stop advertising BLE when locked (falls back to real over-the-air `GetGattServicesAsync(Uncached)`).
 3. **LAN Wi-Fi Ping Mode (Fallback):** Monitors your phone's local network IP when Bluetooth is unavailable.
+
+> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±8–12 dBm due to body orientation and multipath reflection, so an exact ±5 cm cutoff at 50 cm is physically impossible without UWB/NFC hardware. Using **1-click Desk Calibration + peak filtering**, real-world office accuracy is typically **~0.5–1.2 m unlock / ~1.5–2.5 m lock**.
 
 ### Hotkeys
 - `Ctrl + Alt + Shift + L` — Veil screen immediately

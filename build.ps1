@@ -26,13 +26,19 @@ $winmdStorage    = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Storage.w
 $sysWinRtInterop = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime.InteropServices.WindowsRuntime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.InteropServices.WindowsRuntime.dll'
 $sysRuntime      = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.dll'
 $sysTasks        = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Threading.Tasks\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Threading.Tasks.dll'
+$icoPath         = Join-Path $repoDir 'assets\nearveil.ico'
 
 $argsList = @(
     '/nologo',
     '/target:winexe',
     '/platform:x64',
     '/optimize+',
-    "/out:$OutPath",
+    "/out:$OutPath"
+)
+if (Test-Path $icoPath) {
+    $argsList += "/win32icon:$icoPath"
+}
+$argsList += @(
     "/reference:$winmdDevices",
     "/reference:$winmdFoundation",
     "/reference:$winmdStorage",

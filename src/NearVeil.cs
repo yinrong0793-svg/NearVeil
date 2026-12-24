@@ -30,6 +30,7 @@ namespace NearVeil
         public bool MonitoringEnabled { get; set; }
         public string Language { get; set; } // "auto", "zh", "en"
         public string Mode { get; set; } // "Hybrid", "BLE", "WiFiPing"
+        public string DistancePreset { get; set; } // "Desk", "Room", "Far"
         public string TargetName { get; set; }
         public ulong TargetAddress { get; set; }
         public string TargetAddressText { get; set; }
@@ -45,6 +46,9 @@ namespace NearVeil
         public bool KeepDisplayAwake { get; set; }
         public string PinSalt { get; set; }
         public string PinHash { get; set; }
+        public string LastLockAt { get; set; }
+        public string LastUnlockAt { get; set; }
+        public int LastLockDurationSec { get; set; }
 
         public AppConfig()
         {
@@ -52,21 +56,25 @@ namespace NearVeil
             MonitoringEnabled = false;
             Language = "auto";
             Mode = "Hybrid";
+            DistancePreset = "Desk";
             TargetName = "";
             TargetAddress = 0;
             TargetAddressText = "";
             TargetBleAddress = 0;
             PingHost = "";
-            LockRssi = -78;
-            UnlockRssi = -68;
-            LeaveGraceSeconds = 12;
-            ArriveConfirmSeconds = 2;
+            LockRssi = -71;
+            UnlockRssi = -62;
+            LeaveGraceSeconds = 10;
+            ArriveConfirmSeconds = 1;
             ProbeIntervalSeconds = 8;
             OpacityPercent = 96;
             KeepSystemAwake = true;
             KeepDisplayAwake = true;
             PinSalt = "";
             PinHash = "";
+            LastLockAt = "";
+            LastUnlockAt = "";
+            LastLockDurationSec = 0;
         }
     }
 
@@ -91,6 +99,24 @@ namespace NearVeil
         {
             return IsZh ? zh : en;
         }
+
+        public static string FormatDuration(int totalSeconds)
+        {
+            if (totalSeconds < 0) totalSeconds = 0;
+            int h = totalSeconds / 3600;
+            int m = (totalSeconds % 3600) / 60;
+            int s = totalSeconds % 60;
+            if (h > 0) return IsZh ? string.Format("{0}小时{1}分{2}秒", h, m, s) : string.Format("{0}h {1}m {2}s", h, m, s);
+            if (m > 0) return IsZh ? string.Format("{0}分{1}秒", m, s) : string.Format("{0}m {1}s", m, s);
+            return IsZh ? string.Format("{0}秒", s) : string.Format("{0}s", s);
+        }
+
+        public static string PresetDisplay(string preset)
+        {
+            if (preset == "Desk") return T("工位近距 (约0.5~1.5m)", "Desk Close (~0.5-1.5m)");
+            if (preset == "Room") return T("中距 (约1.5~3.5m)", "Room (~1.5-3.5m)");
+            return T("远距兼容 (不限距离)", "Far Range (Any Signal)");
+        }
     }
 
     public class DeviceCandidate
@@ -98,7 +124,7 @@ namespace NearVeil
         public string Name { get; set; }
         public ulong Address { get; set; }
         public string AddressText { get; set; }
-        public string Kind { get; set; } // "PairedBT", "PairedBLE", "BLEAdv"
+        public string Kind { get; set; }
         public int LastRssi { get; set; }
         public DateTime LastSeen { get; set; }
 
@@ -113,6 +139,12 @@ namespace NearVeil
             string nm = string.IsNullOrEmpty(Name) ? I18n.T("(未命名设备)", "(Unnamed)") : Name;
             return string.Format("{0}  [{1}]  {2}{3}", nm, tag, AddressText, rssiText);
         }
+    }
+
+    struct RssiSample
+    {
+        public DateTime Time;
+        public int Rssi;
     }
 
     static class NativeMethods
@@ -144,6 +176,9 @@ namespace NearVeil
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
     }
 
     static class SecurityHelper
@@ -151,10 +186,7 @@ namespace NearVeil
         public static string CreateSalt()
         {
             byte[] buf = new byte[16];
-            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
-            {
-                rng.GetBytes(buf);
-            }
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(buf);
             return Convert.ToBase64String(buf);
         }
 
@@ -163,8 +195,7 @@ namespace NearVeil
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] input = Encoding.UTF8.GetBytes((salt ?? "") + "::" + (pin ?? ""));
-                byte[] hash = sha.ComputeHash(input);
-                return Convert.ToBase64String(hash);
+                return Convert.ToBase64String(sha.ComputeHash(input));
             }
         }
 
@@ -172,14 +203,9 @@ namespace NearVeil
         {
             if (string.IsNullOrEmpty(cfg.PinHash)) return true;
             string computed = HashPin(pin, cfg.PinSalt);
-            return FixedTimeEquals(computed, cfg.PinHash);
-        }
-
-        private static bool FixedTimeEquals(string a, string b)
-        {
-            if (a == null || b == null || a.Length != b.Length) return false;
+            if (computed == null || cfg.PinHash == null || computed.Length != cfg.PinHash.Length) return false;
             int diff = 0;
-            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            for (int i = 0; i < computed.Length; i++) diff |= computed[i] ^ cfg.PinHash[i];
             return diff == 0;
         }
     }
@@ -320,7 +346,7 @@ namespace NearVeil
             }
             catch (Exception ex)
             {
-                return I18n.T("蓝牙状态异常: ", "BT Error: ") + ex.Message;
+                return I18n.T("蓝牙异常: ", "BT Error: ") + ex.Message;
             }
         }
 
@@ -434,9 +460,7 @@ namespace NearVeil
             Stopwatch sw = Stopwatch.StartNew();
 
             if (bleAddress == 0 && !string.IsNullOrEmpty(targetName))
-            {
                 bleAddress = await FindMatchingBleAddressAsync(targetName, classicAddress);
-            }
 
             if (bleAddress != 0)
             {
@@ -462,10 +486,7 @@ namespace NearVeil
                             if (gatt != null && gatt.Services != null)
                             {
                                 cnt = gatt.Services.Count;
-                                foreach (var svc in gatt.Services)
-                                {
-                                    try { svc.Dispose(); } catch { }
-                                }
+                                foreach (var svc in gatt.Services) { try { svc.Dispose(); } catch { } }
                             }
                             return new ProbeResult
                             {
@@ -480,10 +501,7 @@ namespace NearVeil
                             bsw.Stop();
                             return new ProbeResult { Reachable = false, Source = "BLE-GATT", Detail = ex.Message, ElapsedMs = bsw.ElapsedMilliseconds };
                         }
-                        finally
-                        {
-                            if (ble != null) ble.Dispose();
-                        }
+                        finally { if (ble != null) ble.Dispose(); }
                     });
 
                     Task bleDone = await Task.WhenAny(bleTask, Task.Delay(timeoutMs));
@@ -499,9 +517,7 @@ namespace NearVeil
             }
 
             if (classicAddress == 0)
-            {
                 return new ProbeResult { Reachable = false, Source = "BT", Detail = "No address", ElapsedMs = 0 };
-            }
 
             try
             {
@@ -525,13 +541,12 @@ namespace NearVeil
                         var rfcomm = await WinRtHelper.AsTask<Windows.Devices.Bluetooth.Rfcomm.RfcommDeviceServicesResult>(
                             dev.GetRfcommServicesAsync(BluetoothCacheMode.Uncached));
                         csw.Stop();
-                        bool nowConnected = dev.ConnectionStatus == BluetoothConnectionStatus.Connected;
-                        bool ok = nowConnected && (rfcomm != null && rfcomm.Error == BluetoothError.Success);
+                        bool ok = (dev.ConnectionStatus == BluetoothConnectionStatus.Connected) && (rfcomm != null && rfcomm.Error == BluetoothError.Success);
                         return new ProbeResult
                         {
                             Reachable = ok,
                             Source = "ClassicBT",
-                            Detail = ok ? "Connected" : (rfcomm != null ? (rfcomm.Error + "/" + dev.ConnectionStatus) : "Disconnected"),
+                            Detail = ok ? "Connected" : "Disconnected",
                             ElapsedMs = csw.ElapsedMilliseconds
                         };
                     }
@@ -540,10 +555,7 @@ namespace NearVeil
                         csw.Stop();
                         return new ProbeResult { Reachable = false, Source = "ClassicBT", Detail = ex.Message, ElapsedMs = csw.ElapsedMilliseconds };
                     }
-                    finally
-                    {
-                        if (dev != null) dev.Dispose();
-                    }
+                    finally { if (dev != null) dev.Dispose(); }
                 });
 
                 Task finished = await Task.WhenAny(probeTask, Task.Delay(timeoutMs));
@@ -613,6 +625,76 @@ namespace NearVeil
             };
             return p;
         }
+
+        // High-contrast vivid rounded padlock icon unmistakable on both dark & light Windows 11 taskbars
+        public static Icon CreateStatusIcon(Color badgeColor, Color dotColor)
+        {
+            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                using (GraphicsPath bg = RoundedRect(1f, 1f, 30f, 30f, 7f))
+                using (SolidBrush br = new SolidBrush(badgeColor))
+                {
+                    g.FillPath(br, bg);
+                }
+
+                using (Pen shackle = new Pen(Color.White, 3.4f))
+                {
+                    shackle.StartCap = LineCap.Round;
+                    shackle.EndCap = LineCap.Round;
+                    g.DrawArc(shackle, 10f, 6f, 12f, 11f, 180, 180);
+                }
+
+                using (GraphicsPath body = RoundedRect(7f, 14f, 18f, 12.5f, 3.2f))
+                using (SolidBrush w = new SolidBrush(Color.White))
+                {
+                    g.FillPath(w, body);
+                }
+
+                using (SolidBrush dot = new SolidBrush(dotColor))
+                {
+                    g.FillEllipse(dot, 13f, 17.2f, 6f, 6f);
+                }
+
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (Icon tmp = Icon.FromHandle(hIcon))
+                    {
+                        return (Icon)tmp.Clone();
+                    }
+                }
+                finally
+                {
+                    NativeMethods.DestroyIcon(hIcon);
+                }
+            }
+        }
+
+        private static GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.AddArc(x, y, r, r, 180, 90);
+            p.AddArc(x + w - r, y, r, r, 270, 90);
+            p.AddArc(x + w - r, y + h - r, r, r, 0, 90);
+            p.AddArc(x, y + h - r, r, r, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static Icon GetEmbeddedExeIcon()
+        {
+            try
+            {
+                Icon ic = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (ic != null) return ic;
+            }
+            catch { }
+            return CreateStatusIcon(AccentBlue, StatusGreen);
+        }
     }
 
     public class LockCurtainForm : Form
@@ -655,11 +737,7 @@ namespace NearVeil
             _uiTimer.Start();
 
             Resize += (s, e) => CenterCard();
-            Load += (s, e) =>
-            {
-                CenterCard();
-                UpdateStatus();
-            };
+            Load += (s, e) => { CenterCard(); UpdateStatus(); };
         }
 
         private void BuildSecondaryUi()
@@ -702,7 +780,7 @@ namespace NearVeil
             _card.Controls.Add(_lblDate);
 
             _lblTitle = new Label();
-            _lblTitle.Text = I18n.T("NearVeil · 等待手机靠近自动解锁", "NearVeil · Waiting for Phone to Return");
+            _lblTitle.Text = I18n.T("NearVeil · 等待手机回到工位自动解锁", "NearVeil · Waiting for Phone to Return");
             _lblTitle.Font = UiTheme.FontUi(12.5f, FontStyle.Bold);
             _lblTitle.ForeColor = Color.FromArgb(96, 165, 250);
             _lblTitle.TextAlign = ContentAlignment.MiddleCenter;
@@ -751,11 +829,7 @@ namespace NearVeil
                 _txtPin.Bounds = new Rectangle(116, 314, 186, 36);
                 _txtPin.KeyDown += (s, e) =>
                 {
-                    if (e.KeyCode == Keys.Enter)
-                    {
-                        e.SuppressKeyPress = true;
-                        TryManualUnlock();
-                    }
+                    if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; TryManualUnlock(); }
                 };
                 _card.Controls.Add(_txtPin);
 
@@ -802,11 +876,7 @@ namespace NearVeil
 
         public void FocusPinBox()
         {
-            if (_isPrimary && _txtPin != null)
-            {
-                Activate();
-                _txtPin.Focus();
-            }
+            if (_isPrimary && _txtPin != null) { Activate(); _txtPin.Focus(); }
         }
 
         private void TryManualUnlock()
@@ -821,7 +891,7 @@ namespace NearVeil
                     return;
                 }
             }
-            _controller.Unlock(I18n.T("手动解除", "Manual unlock"));
+            _controller.Unlock(I18n.T("手动解锁", "Manual unlock"), true);
         }
 
         private void OnUiTick(object sender, EventArgs e)
@@ -852,12 +922,7 @@ namespace NearVeil
                 e.Cancel = true;
                 return;
             }
-            if (_uiTimer != null)
-            {
-                _uiTimer.Stop();
-                _uiTimer.Dispose();
-                _uiTimer = null;
-            }
+            if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; }
             base.OnFormClosing(e);
         }
     }
@@ -881,10 +946,7 @@ namespace NearVeil
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_HOTKEY && HotkeyPressed != null)
-            {
-                HotkeyPressed(m.WParam.ToInt32());
-            }
+            if (m.Msg == NativeMethods.WM_HOTKEY && HotkeyPressed != null) HotkeyPressed(m.WParam.ToInt32());
             base.WndProc(ref m);
         }
 
@@ -908,18 +970,17 @@ namespace NearVeil
         public bool IsLocked { get; private set; }
         public bool AllowCurtainClose { get; private set; }
 
-        public int LatestRssi { get; private set; }
+        public int EffectiveRssi { get; private set; }
+        public DateTime LastBlePacketTime { get; private set; }
         public DateTime LastSeenTime { get; private set; }
         public string LastStateMessage { get; private set; }
-        public bool LastProbeReachable { get; private set; }
-        public DateTime LastProbeTime { get; private set; }
         public string CliLangOverride { get; private set; }
 
         private readonly object _logLock = new object();
         private readonly List<string> _logs = new List<string>();
         private readonly object _bleLock = new object();
         private readonly Dictionary<ulong, DeviceCandidate> _discoveredBle = new Dictionary<ulong, DeviceCandidate>();
-        private readonly Queue<int> _rssiWindow = new Queue<int>();
+        private readonly List<RssiSample> _rssiSamples = new List<RssiSample>();
 
         private BluetoothLEAdvertisementWatcher _watcher;
         private NotifyIcon _trayIcon;
@@ -935,13 +996,13 @@ namespace NearVeil
         private bool _probeRunning = false;
         private DateTime _nextProbeTime = DateTime.MinValue;
         private DateTime _manualUnlockCooldownUntil = DateTime.MinValue;
-        private DateTime _arriveStartedAt = DateTime.MinValue;
+        private DateTime _manualLockHoldUntil = DateTime.MinValue;
+        private DateTime _lockedAt = DateTime.MinValue;
         private DateTime _awayStartedAt = DateTime.MinValue;
+        private DateTime _arriveStartedAt = DateTime.MinValue;
+        private bool _awayLoggedForCurrentEpisode = false;
         private int _consecutiveMisses = 0;
         private DateTime _firstMissAt = DateTime.MinValue;
-        private string _lastProbeSource = "";
-        private string _lastProbeDetail = "";
-        private long _lastProbeMs = 0;
         private bool _disposed = false;
 
         public GuardController(string baseDir, string cliLangOverride)
@@ -951,7 +1012,8 @@ namespace NearVeil
             ConfigPath = Path.Combine(baseDir, "config.json");
             ExePath = Application.ExecutablePath;
             _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-            LatestRssi = 0;
+            EffectiveRssi = 0;
+            LastBlePacketTime = DateTime.MinValue;
             LastSeenTime = DateTime.MinValue;
 
             LoadConfig();
@@ -970,10 +1032,12 @@ namespace NearVeil
             _tickTimer.Tick += OnGuardTick;
             _tickTimer.Start();
 
-            Log("NearVeil started");
+            Log(I18n.T("▶ NearVeil 已启动", "▶ NearVeil started"));
             if (Config.MonitoringEnabled)
             {
-                Log(string.Format("Monitoring active · mode={0} · target={1}", Config.Mode, GetTargetDisplay()));
+                Log(string.Format(I18n.T("● 自动守护已就绪 · 手机={0} · 距离档位={1} (解锁≥{2} / 锁屏<{3} dBm)",
+                    "● Guard active · phone={0} · range={1} (unlock>={2} / lock<{3} dBm)"),
+                    GetTargetDisplay(), I18n.PresetDisplay(Config.DistancePreset), Config.UnlockRssi, Config.LockRssi));
             }
         }
 
@@ -986,16 +1050,55 @@ namespace NearVeil
             return string.IsNullOrEmpty(Config.TargetName) ? Config.TargetAddressText : Config.TargetName;
         }
 
+        public string GetLastLockSummaryText()
+        {
+            if (string.IsNullOrEmpty(Config.LastLockAt))
+                return I18n.T("最近锁屏：本次运行尚未触发锁屏", "Last veil: No veil events yet");
+
+            if (IsLocked)
+                return string.Format(I18n.T("当前锁屏中：开始于 {0}", "Currently veiled since {0}"), Config.LastLockAt);
+
+            string dur = I18n.FormatDuration(Config.LastLockDurationSec);
+            return string.Format(I18n.T("上次锁屏：{0} → {1}（共 {2}）", "Last veil: {0} → {1} ({2})"),
+                Config.LastLockAt, Config.LastUnlockAt, dur);
+        }
+
         public string GetLockScreenStatusText()
         {
             if (!Config.MonitoringEnabled)
-                return I18n.T("手动遮罩模式 · 自动检测已暂停", "Manual veil · Auto detection paused");
+                return I18n.T("手动防窥锁定 · 自动监测已暂停", "Manual veil · Auto-guard paused");
 
-            string seenStr = LastSeenTime == DateTime.MinValue
-                ? I18n.T("等待信号...", "Waiting for signal...")
-                : string.Format(I18n.T("{0} 秒前在线", "Last seen {0}s ago"), Math.Max(0, (int)(DateTime.Now - LastSeenTime).TotalSeconds));
-            string rssiStr = LatestRssi < 0 ? (" · " + LatestRssi + " dBm") : "";
-            return string.Format("{0} · {1}{2}", GetTargetDisplay(), seenStr, rssiStr);
+            string rssiPart = (EffectiveRssi < 0 && (DateTime.Now - LastBlePacketTime).TotalSeconds <= 15)
+                ? string.Format(" · {0} dBm", EffectiveRssi)
+                : "";
+            if (IsDistanceGatedMode())
+            {
+                return string.Format(I18n.T("{0}{1}（需 ≥ {2} dBm 自动解锁）", "{0}{1} (unlocks at >= {2} dBm)"),
+                    GetTargetDisplay(), rssiPart, Config.UnlockRssi);
+            }
+            return string.Format(I18n.T("等待 {0} 蓝牙靠近...", "Waiting for {0}..."), GetTargetDisplay());
+        }
+
+        public bool IsDistanceGatedMode()
+        {
+            if (Config.Mode == "WiFiPing") return false;
+            if (Config.Mode == "BLE") return true;
+            return Config.DistancePreset != "Far";
+        }
+
+        public void ApplyPreset(string preset)
+        {
+            Config.DistancePreset = preset;
+            if (preset == "Desk")
+            {
+                Config.UnlockRssi = -62;
+                Config.LockRssi = -71;
+            }
+            else if (preset == "Room")
+            {
+                Config.UnlockRssi = -70;
+                Config.LockRssi = -80;
+            }
         }
 
         public void LoadConfig()
@@ -1012,14 +1115,18 @@ namespace NearVeil
                         Config = loaded;
                         if (string.IsNullOrEmpty(Config.Language)) Config.Language = "auto";
                         if (string.IsNullOrEmpty(Config.Mode)) Config.Mode = "Hybrid";
+                        if (string.IsNullOrEmpty(Config.DistancePreset))
+                        {
+                            Config.DistancePreset = "Desk";
+                            if (Config.UnlockRssi <= -68) Config.UnlockRssi = -62;
+                            if (Config.LockRssi <= -78) Config.LockRssi = -71;
+                        }
+                        if (Config.ArriveConfirmSeconds < 1) Config.ArriveConfirmSeconds = 1;
                         return;
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                Log("LoadConfig error: " + ex.Message);
-            }
+            catch { }
             Config = new AppConfig();
             SaveConfig();
         }
@@ -1034,10 +1141,7 @@ namespace NearVeil
                 ApplyPowerExecutionState();
                 UpdateTrayUi();
             }
-            catch (Exception ex)
-            {
-                Log("SaveConfig error: " + ex.Message);
-            }
+            catch { }
         }
 
         public void ApplyPowerExecutionState()
@@ -1054,7 +1158,7 @@ namespace NearVeil
             lock (_logLock)
             {
                 _logs.Add(line);
-                if (_logs.Count > 150) _logs.RemoveAt(0);
+                if (_logs.Count > 120) _logs.RemoveAt(0);
             }
             try
             {
@@ -1066,7 +1170,7 @@ namespace NearVeil
                 if (fi.Exists && fi.Length > 512 * 1024)
                 {
                     string[] lines = File.ReadAllLines(logPath, Encoding.UTF8);
-                    File.WriteAllLines(logPath, lines.Skip(Math.Max(0, lines.Length - 500)).ToArray(), Encoding.UTF8);
+                    File.WriteAllLines(logPath, lines.Skip(Math.Max(0, lines.Length - 400)).ToArray(), Encoding.UTF8);
                 }
             }
             catch { }
@@ -1103,7 +1207,7 @@ namespace NearVeil
         {
             lock (_bleLock)
             {
-                DateTime cutoff = DateTime.Now.AddSeconds(-15);
+                DateTime cutoff = DateTime.Now.AddSeconds(-10);
                 DeviceCandidate c;
                 if (addr2 != 0 && _discoveredBle.TryGetValue(addr2, out c) && c.LastSeen >= cutoff) return c.LastRssi;
                 if (addr1 != 0 && _discoveredBle.TryGetValue(addr1, out c) && c.LastSeen >= cutoff) return c.LastRssi;
@@ -1117,33 +1221,13 @@ namespace NearVeil
             _firstMissAt = DateTime.MinValue;
             _awayStartedAt = DateTime.MinValue;
             _arriveStartedAt = DateTime.MinValue;
+            _awayLoggedForCurrentEpisode = false;
             _nextProbeTime = DateTime.MinValue;
         }
 
-        public Icon CreateAppIcon(Color dotColor)
+        public void ShowFromExternalSignal()
         {
-            Bitmap bmp = new Bitmap(32, 32);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                Point[] pts = new Point[]
-                {
-                    new Point(16, 2), new Point(28, 7), new Point(27, 18),
-                    new Point(16, 30), new Point(5, 18), new Point(4, 7)
-                };
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, 24, 38)))
-                using (Pen border = new Pen(dotColor, 2.5f))
-                {
-                    g.FillPolygon(fill, pts);
-                    g.DrawPolygon(border, pts);
-                }
-                using (SolidBrush dot = new SolidBrush(dotColor))
-                {
-                    g.FillEllipse(dot, 11, 11, 10, 10);
-                }
-            }
-            return Icon.FromHandle(bmp.GetHicon());
+            _uiContext.Post(_ => ShowMainWindow(), null);
         }
 
         private void SetupTray()
@@ -1155,30 +1239,26 @@ namespace NearVeil
             menu.Items.Add(_mnuStatus);
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem mnuOpen = new ToolStripMenuItem(I18n.T("打开 NearVeil", "Open NearVeil"));
+            ToolStripMenuItem mnuOpen = new ToolStripMenuItem(I18n.T("打开 NearVeil 主界面", "Open NearVeil"));
             mnuOpen.Click += (s, e) => ShowMainWindow();
             menu.Items.Add(mnuOpen);
 
             ToolStripMenuItem mnuLock = new ToolStripMenuItem(I18n.T("立即防窥锁定 (Ctrl+Alt+Shift+L)", "Veil Screen Now (Ctrl+Alt+Shift+L)"));
-            mnuLock.Click += (s, e) => Lock(I18n.T("手动触发", "Manual"));
+            mnuLock.Click += (s, e) => Lock(I18n.T("手动锁屏", "Manual veil"), true);
             menu.Items.Add(mnuLock);
 
-            _mnuToggle = new ToolStripMenuItem(I18n.T("暂停守护", "Pause Guard"));
+            _mnuToggle = new ToolStripMenuItem(I18n.T("暂停自动守护", "Pause Guard"));
             _mnuToggle.Click += (s, e) => ToggleMonitoring();
             menu.Items.Add(_mnuToggle);
 
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem mnuWizard = new ToolStripMenuItem(I18n.T("运行初次配置向导...", "Run Setup Wizard..."));
+            ToolStripMenuItem mnuWizard = new ToolStripMenuItem(I18n.T("运行配置向导...", "Run Setup Wizard..."));
             mnuWizard.Click += (s, e) => ShowSetupWizard();
             menu.Items.Add(mnuWizard);
 
             ToolStripMenuItem mnuExit = new ToolStripMenuItem(I18n.T("退出 NearVeil", "Quit NearVeil"));
-            mnuExit.Click += (s, e) =>
-            {
-                Unlock("Exit");
-                Application.Exit();
-            };
+            mnuExit.Click += (s, e) => { Unlock(I18n.T("退出程序", "Exit"), true); Application.Exit(); };
             menu.Items.Add(mnuExit);
 
             _trayIcon = new NotifyIcon();
@@ -1198,27 +1278,33 @@ namespace NearVeil
             Config.MonitoringEnabled = !Config.MonitoringEnabled;
             ResetProbeState();
             SaveConfig();
-            Log(Config.MonitoringEnabled ? "Auto-guard resumed" : "Auto-guard paused");
+            Log(Config.MonitoringEnabled
+                ? I18n.T("▶ 已开启自动守护", "▶ Auto-guard enabled")
+                : I18n.T("⏸ 已暂停自动守护", "⏸ Auto-guard paused"));
         }
 
         public void UpdateTrayUi()
         {
             if (_trayIcon == null) return;
-            Color c;
+            Color bg;
+            Color dot;
             string tip;
             if (IsLocked)
             {
-                c = Color.FromArgb(59, 130, 246);
-                tip = I18n.T("NearVeil · 已遮罩锁定", "NearVeil · Veiled");
+                bg = UiTheme.AccentBlue;
+                dot = Color.FromArgb(147, 197, 253);
+                tip = I18n.T("NearVeil · 已锁屏遮罩", "NearVeil · Veiled");
             }
             else if (Config.MonitoringEnabled)
             {
-                c = Color.FromArgb(34, 197, 94);
-                tip = "NearVeil · " + GetTargetDisplay();
+                bg = UiTheme.AccentBlue;
+                dot = Color.FromArgb(34, 197, 94);
+                tip = "NearVeil · " + GetTargetDisplay() + (EffectiveRssi < 0 ? (" (" + EffectiveRssi + " dBm)") : "");
             }
             else
             {
-                c = Color.FromArgb(245, 158, 11);
+                bg = UiTheme.StatusAmber;
+                dot = Color.FromArgb(254, 243, 199);
                 tip = I18n.T("NearVeil · 已暂停", "NearVeil · Paused");
             }
 
@@ -1226,13 +1312,13 @@ namespace NearVeil
             _trayIcon.Text = tip;
 
             Icon old = _trayIcon.Icon;
-            _trayIcon.Icon = CreateAppIcon(c);
+            _trayIcon.Icon = UiTheme.CreateStatusIcon(bg, dot);
             if (old != null) old.Dispose();
 
             if (_mnuToggle != null)
                 _mnuToggle.Text = Config.MonitoringEnabled ? I18n.T("暂停自动守护", "Pause Auto-Guard") : I18n.T("开启自动守护", "Resume Auto-Guard");
             if (_mnuStatus != null)
-                _mnuStatus.Text = IsLocked ? I18n.T("状态：已遮罩", "Status: Veiled") : (Config.MonitoringEnabled ? I18n.T("状态：守护中", "Status: Guarding") : I18n.T("状态：已暂停", "Status: Paused"));
+                _mnuStatus.Text = IsLocked ? I18n.T("状态：🔒 已锁屏", "Status: 🔒 Veiled") : (Config.MonitoringEnabled ? I18n.T("状态：● 守护中", "Status: ● Guarding") : I18n.T("状态：⏸ 已暂停", "Status: ⏸ Paused"));
         }
 
         private void SetupHotkeys()
@@ -1242,15 +1328,15 @@ namespace NearVeil
                 _hotkeyWindow = new HotkeyWindow();
                 _hotkeyWindow.HotkeyPressed += (id) =>
                 {
-                    if (id == 1001) Lock("Hotkey Ctrl+Alt+Shift+L");
+                    if (id == 1001) Lock(I18n.T("快捷键手动锁屏", "Hotkey manual veil"), true);
                     else if (id == 1002 && IsLocked)
                     {
-                        if (string.IsNullOrEmpty(Config.PinHash)) Unlock("Hotkey Ctrl+Alt+Shift+U");
+                        if (string.IsNullOrEmpty(Config.PinHash)) Unlock(I18n.T("快捷键解锁", "Hotkey unlock"), true);
                         else foreach (var c in _curtains) c.FocusPinBox();
                     }
                 };
             }
-            catch (Exception ex) { Log("RegisterHotKey failed: " + ex.Message); }
+            catch { }
         }
 
         private void StartBleWatcher()
@@ -1258,7 +1344,8 @@ namespace NearVeil
             try
             {
                 _watcher = new BluetoothLEAdvertisementWatcher();
-                _watcher.ScanningMode = BluetoothLEScanningMode.Passive;
+                // Active scanning yields faster, steadier RSSI updates for 0.5-1.5m office desk control
+                _watcher.ScanningMode = BluetoothLEScanningMode.Active;
                 EventInfo ev = _watcher.GetType().GetEvent("Received");
                 Delegate handler = Delegate.CreateDelegate(ev.EventHandlerType, this, "OnBleAdvertisementReceived");
                 WindowsRuntimeMarshal.AddEventHandler(
@@ -1267,13 +1354,15 @@ namespace NearVeil
                     handler);
                 _watcher.Start();
             }
-            catch (Exception ex) { Log("BLE watcher failed: " + ex.Message); }
+            catch (Exception ex) { Log(I18n.T("BLE 扫描启动失败: ", "BLE watcher failed: ") + ex.Message); }
         }
 
         private void OnBleAdvertisementReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
         {
             ulong addr = args.BluetoothAddress;
             short rssi = args.RawSignalStrengthInDBm;
+            if (rssi >= 0 || rssi < -115) return;
+
             string name = "";
             try { name = args.Advertisement.LocalName ?? ""; } catch { }
             if (string.IsNullOrEmpty(name))
@@ -1314,27 +1403,42 @@ namespace NearVeil
 
             bool matchTarget = (Config.TargetAddress != 0 && addr == Config.TargetAddress) ||
                                (Config.TargetBleAddress != 0 && addr == Config.TargetBleAddress);
-            if (matchTarget && (Config.Mode == "BLE" || Config.Mode == "Hybrid"))
+            if (matchTarget && Config.Mode != "WiFiPing")
             {
-                int smoothed;
-                lock (_rssiWindow)
+                int peak;
+                lock (_rssiSamples)
                 {
-                    _rssiWindow.Enqueue(rssi);
-                    while (_rssiWindow.Count > 5) _rssiWindow.Dequeue();
-                    smoothed = (int)Math.Round(_rssiWindow.Average());
+                    _rssiSamples.Add(new RssiSample { Time = now, Rssi = rssi });
+                    DateTime cut = now.AddSeconds(-6);
+                    _rssiSamples.RemoveAll(s => s.Time < cut);
+                    // Top-2 peak average filters out single-channel BLE multipath dips (e.g., ch37=-63 vs ch39=-74)
+                    var top = _rssiSamples.OrderByDescending(s => s.Rssi).Take(2).ToList();
+                    peak = (int)Math.Round(top.Average(s => s.Rssi));
                 }
+                EffectiveRssi = peak;
+                LastBlePacketTime = now;
                 LastSeenTime = now;
-                LatestRssi = smoothed;
-                if (Config.Mode == "Hybrid")
-                {
-                    if (_consecutiveMisses > 0) Log(string.Format("Signal recovered (BLE {0} dBm)", smoothed));
-                    _consecutiveMisses = 0;
-                    _firstMissAt = DateTime.MinValue;
-                    _lastProbeSource = "BLE";
-                    _lastProbeDetail = smoothed + " dBm";
-                    _lastProbeMs = 0;
-                }
+                _consecutiveMisses = 0;
+                _firstMissAt = DateTime.MinValue;
             }
+        }
+
+        public async Task<int> CalibrateDeskRssiAsync(ulong classicAddr, ulong bleAddr, string name)
+        {
+            if (bleAddr == 0 && !string.IsNullOrEmpty(name))
+                bleAddr = await BluetoothHelper.FindMatchingBleAddressAsync(name, classicAddr);
+
+            List<int> readings = new List<int>();
+            DateTime end = DateTime.Now.AddSeconds(4);
+            while (DateTime.Now < end)
+            {
+                int r = GetRecentBleRssi(classicAddr, bleAddr);
+                if (r < 0) readings.Add(r);
+                await Task.Delay(400);
+            }
+            if (readings.Count == 0) return 0;
+            var top = readings.OrderByDescending(x => x).Take(Math.Max(1, Math.Min(3, readings.Count))).ToList();
+            return (int)Math.Round(top.Average());
         }
 
         private void OnGuardTick(object sender, EventArgs e)
@@ -1348,31 +1452,13 @@ namespace NearVeil
 
             DateTime now = DateTime.Now;
 
-            if (Config.Mode == "BLE")
+            // Auto-link paired BLE address once if missing
+            if (Config.Mode != "WiFiPing" && Config.TargetAddress != 0 && Config.TargetBleAddress == 0 && !_probeRunning)
             {
-                if (Config.TargetAddress == 0) { LastStateMessage = I18n.T("未选择设备", "No device selected"); return; }
-                EvaluateBleMode(now);
+                ResolvePairedBleOnceAsync();
             }
-            else if (Config.Mode == "Hybrid")
-            {
-                if (Config.TargetAddress == 0) { LastStateMessage = I18n.T("未绑定手机", "No phone paired"); return; }
-                // Only invoke active GATT fallback when passive BLE ads have been silent longer than ProbeIntervalSeconds
-                int silentThreshold = Math.Max(8, Config.ProbeIntervalSeconds);
-                if (!_probeRunning && now >= _nextProbeTime)
-                {
-                    double silentSec = LastSeenTime == DateTime.MinValue ? 9999 : (now - LastSeenTime).TotalSeconds;
-                    if (silentSec >= silentThreshold || IsLocked)
-                    {
-                        StartOverTheAirProbeAsync();
-                    }
-                    int effInterval = _consecutiveMisses > 0
-                        ? Math.Min(4, Math.Max(3, Config.ProbeIntervalSeconds))
-                        : Math.Max(3, Config.ProbeIntervalSeconds);
-                    _nextProbeTime = now.AddSeconds(effInterval);
-                }
-                EvaluatePresenceMode(now, "BT");
-            }
-            else if (Config.Mode == "WiFiPing")
+
+            if (Config.Mode == "WiFiPing")
             {
                 if (string.IsNullOrEmpty(Config.PingHost)) { LastStateMessage = I18n.T("未填写手机 IP", "No IP configured"); return; }
                 if (!_probeRunning && now >= _nextProbeTime)
@@ -1380,87 +1466,149 @@ namespace NearVeil
                     StartPingProbeAsync(Config.PingHost);
                     _nextProbeTime = now.AddSeconds(Math.Max(3, Config.ProbeIntervalSeconds));
                 }
-                EvaluatePresenceMode(now, "LAN");
+                EvaluateReachabilityMode(now);
+            }
+            else if (IsDistanceGatedMode())
+            {
+                if (Config.TargetAddress == 0) { LastStateMessage = I18n.T("未绑定手机", "No phone paired"); return; }
+                EvaluateDistanceMode(now);
+            }
+            else
+            {
+                if (Config.TargetAddress == 0) { LastStateMessage = I18n.T("未绑定手机", "No phone paired"); return; }
+                int silentThreshold = Math.Max(8, Config.ProbeIntervalSeconds);
+                if (!_probeRunning && now >= _nextProbeTime)
+                {
+                    double silentSec = LastSeenTime == DateTime.MinValue ? 9999 : (now - LastSeenTime).TotalSeconds;
+                    if (silentSec >= silentThreshold || IsLocked) StartOverTheAirProbeAsync();
+                    int eff = _consecutiveMisses > 0 ? 4 : Math.Max(4, Config.ProbeIntervalSeconds);
+                    _nextProbeTime = now.AddSeconds(eff);
+                }
+                EvaluateReachabilityMode(now);
             }
         }
 
-        private void EvaluateBleMode(DateTime now)
+        private async void ResolvePairedBleOnceAsync()
         {
-            double sinceSeen = LastSeenTime == DateTime.MinValue ? 999999 : (now - LastSeenTime).TotalSeconds;
-            bool isNear = (sinceSeen <= Math.Max(8, Config.ProbeIntervalSeconds * 2)) && LatestRssi >= Config.UnlockRssi;
-            bool isFar = sinceSeen > Math.Max(8, Config.LeaveGraceSeconds) || (LatestRssi < 0 && LatestRssi < Config.LockRssi);
+            _probeRunning = true;
+            try
+            {
+                ulong found = await BluetoothHelper.FindMatchingBleAddressAsync(Config.TargetName, Config.TargetAddress);
+                if (found != 0)
+                {
+                    Config.TargetBleAddress = found;
+                    SaveConfig();
+                    Log(I18n.T("已自动关联 BLE 地址：", "Linked paired BLE address: ") + BluetoothHelper.FormatMac(found));
+                }
+            }
+            finally { _probeRunning = false; }
+        }
+
+        private void EvaluateDistanceMode(DateTime now)
+        {
+            double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999999 : (now - LastBlePacketTime).TotalSeconds;
+            bool hasFreshBle = sinceBle <= Math.Max(10, Config.LeaveGraceSeconds);
+            int rssi = EffectiveRssi;
+
+            bool isNear = hasFreshBle && rssi < 0 && rssi >= Config.UnlockRssi;
+            bool isFar = !hasFreshBle || (rssi < 0 && rssi < Config.LockRssi);
 
             if (!IsLocked)
             {
                 _arriveStartedAt = DateTime.MinValue;
                 if (isFar)
                 {
-                    if (_awayStartedAt == DateTime.MinValue) _awayStartedAt = now;
+                    if (_awayStartedAt == DateTime.MinValue)
+                    {
+                        _awayStartedAt = now;
+                        if (!_awayLoggedForCurrentEpisode)
+                        {
+                            _awayLoggedForCurrentEpisode = true;
+                            string det = hasFreshBle ? string.Format("{0} dBm < {1} dBm", rssi, Config.LockRssi) : I18n.T("无 BLE 信号", "no BLE signal");
+                            Log(string.Format(I18n.T("⏳ 检测到离开（{0}），{1}s 后自动锁屏...", "⏳ Phone moving away ({0}), veiling in {1}s..."), det, Config.LeaveGraceSeconds));
+                        }
+                    }
                     double awaySec = (now - _awayStartedAt).TotalSeconds;
                     int remain = Math.Max(0, Config.LeaveGraceSeconds - (int)awaySec);
-                    LastStateMessage = string.Format(I18n.T("信号弱 ({0} dBm)，{1}s 后锁定", "Weak signal ({0} dBm), veil in {1}s"), LatestRssi, remain);
+                    LastStateMessage = hasFreshBle
+                        ? string.Format(I18n.T("信号偏弱 ({0} dBm)，{1}s 后锁屏", "Weak signal ({0} dBm), veil in {1}s"), rssi, remain)
+                        : string.Format(I18n.T("未收到蓝牙信号，{0}s 后锁屏", "No BLE signal, veil in {0}s"), remain);
+
                     if (awaySec >= Config.LeaveGraceSeconds && now >= _manualUnlockCooldownUntil)
-                        Lock(string.Format("Away (RSSI {0} dBm)", LatestRssi));
+                    {
+                        string reason = hasFreshBle
+                            ? string.Format(I18n.T("离开工位（信号 {0} dBm < {1} dBm）", "Moved away ({0} dBm < {1} dBm)"), rssi, Config.LockRssi)
+                            : string.Format(I18n.T("离开工位（无蓝牙信号 {0}s）", "Out of BLE range ({0}s)"), (int)awaySec);
+                        Lock(reason, false);
+                    }
                 }
                 else
                 {
                     _awayStartedAt = DateTime.MinValue;
-                    LastStateMessage = string.Format(I18n.T("手机在线 · {0} dBm", "Phone nearby · {0} dBm"), LatestRssi);
+                    _awayLoggedForCurrentEpisode = false;
+                    LastStateMessage = string.Format(I18n.T("手机在工位 · {0} dBm · {1}s 前", "Phone at desk · {0} dBm · {1}s ago"), rssi, (int)sinceBle);
                 }
             }
             else
             {
                 _awayStartedAt = DateTime.MinValue;
+                _awayLoggedForCurrentEpisode = false;
+                if (now < _manualLockHoldUntil)
+                {
+                    int holdRem = Math.Max(1, (int)(_manualLockHoldUntil - now).TotalSeconds);
+                    LastStateMessage = string.Format(I18n.T("手动锁屏保护中（{0}s 后恢复自动靠近解锁）", "Manual veil hold ({0}s before auto-unlock)"), holdRem);
+                    return;
+                }
                 if (isNear)
                 {
                     if (_arriveStartedAt == DateTime.MinValue) _arriveStartedAt = now;
                     if ((now - _arriveStartedAt).TotalSeconds >= Math.Max(1, Config.ArriveConfirmSeconds))
-                        Unlock(string.Format("Phone returned ({0} dBm)", LatestRssi));
+                    {
+                        Unlock(string.Format(I18n.T("手机回到工位（{0} dBm）", "Phone returned to desk ({0} dBm)"), rssi), false);
+                    }
                 }
                 else
                 {
                     _arriveStartedAt = DateTime.MinValue;
-                    LastStateMessage = I18n.T("已遮罩 · 等待手机靠近", "Veiled · Waiting for phone");
+                    string rPart = hasFreshBle ? string.Format(" ({0} dBm)", rssi) : "";
+                    LastStateMessage = string.Format(I18n.T("已锁屏 · 等待手机靠近 ≥ {0} dBm{1}", "Veiled · Waiting for >= {0} dBm{1}"), Config.UnlockRssi, rPart);
                 }
             }
         }
 
-        private void EvaluatePresenceMode(DateTime now, string label)
+        private void EvaluateReachabilityMode(DateTime now)
         {
             double sinceSeen = LastSeenTime == DateTime.MinValue ? 999999 : (now - LastSeenTime).TotalSeconds;
-
             if (!IsLocked)
             {
                 if (_consecutiveMisses > 0 && _firstMissAt != DateTime.MinValue)
                 {
                     double missSec = (now - _firstMissAt).TotalSeconds;
                     int remain = Math.Max(0, Config.LeaveGraceSeconds - (int)missSec);
-                    LastStateMessage = string.Format(
-                        I18n.T("未检测到手机（第 {0} 次），{1}s 后锁定", "Phone out of range (#{0}), veil in {1}s"),
-                        _consecutiveMisses, remain);
+                    LastStateMessage = string.Format(I18n.T("手机离线检测中，{0}s 后锁屏", "Phone unreachable, veil in {0}s"), remain);
                     if (_consecutiveMisses >= 2 && missSec >= Config.LeaveGraceSeconds && now >= _manualUnlockCooldownUntil)
                     {
-                        Lock(string.Format("Phone away ({0} x{1}, {2}s)", _lastProbeSource, _consecutiveMisses, (int)missSec));
+                        Lock(string.Format(I18n.T("手机断开离开（持续 {0}s）", "Phone disconnected ({0}s)"), (int)missSec), false);
                     }
                 }
                 else
                 {
-                    string rssiInfo = LatestRssi < 0 ? (" · " + LatestRssi + " dBm") : "";
                     string seenPart = LastSeenTime == DateTime.MinValue
                         ? I18n.T("连接检查中...", "Checking...")
-                        : string.Format(I18n.T("{0}s 前活跃", "Active {0}s ago"), (int)sinceSeen);
-                    LastStateMessage = string.Format(I18n.T("手机在附近{0} · {1}", "Phone nearby{0} · {1}"), rssiInfo, seenPart);
+                        : string.Format(I18n.T("{0}s 前在线", "Online {0}s ago"), (int)sinceSeen);
+                    LastStateMessage = I18n.T("手机在线（远距兼容） · ", "Phone online (Far) · ") + seenPart;
                 }
             }
             else
             {
+                if (now < _manualLockHoldUntil) return;
                 if (_consecutiveMisses == 0 && LastSeenTime != DateTime.MinValue && sinceSeen <= Math.Max(10, Config.ProbeIntervalSeconds + 4))
                 {
-                    Unlock(string.Format("Phone returned ({0} {1})", _lastProbeSource, _lastProbeDetail));
+                    Unlock(I18n.T("手机重新连回", "Phone reconnected"), false);
                 }
                 else
                 {
-                    LastStateMessage = I18n.T("已遮罩 · 等待手机靠近", "Veiled · Waiting for phone");
+                    LastStateMessage = I18n.T("已锁屏 · 等待手机返回...", "Veiled · Waiting for phone...");
                 }
             }
         }
@@ -1470,18 +1618,13 @@ namespace NearVeil
             int rssi = GetRecentBleRssi(classicAddr, bleAddr);
             if (rssi < 0)
             {
-                var fast = new BluetoothHelper.ProbeResult
-                {
-                    Reachable = true,
-                    Source = "BLE",
-                    Detail = rssi + " dBm",
-                    ElapsedMs = 0
-                };
-                Log(string.Format("Test OK [BLE] {0} dBm", rssi));
+                var fast = new BluetoothHelper.ProbeResult { Reachable = true, Source = "BLE", Detail = rssi + " dBm", ElapsedMs = 0 };
+                Log(string.Format(I18n.T("✓ 连通测试成功 [BLE] {0} dBm", "✓ Signal test OK [BLE] {0} dBm"), rssi));
                 return fast;
             }
             var res = await BluetoothHelper.ProbePhoneOverTheAirAsync(classicAddr, bleAddr, name, 6000);
-            Log(string.Format("Test [{0}] ok={1} {2}ms ({3})", res.Source, res.Reachable, res.ElapsedMs, res.Detail));
+            Log(string.Format(I18n.T("测试 [{0}] 结果={1} ({2}ms · {3})", "Test [{0}] ok={1} ({2}ms · {3})"),
+                res.Source, res.Reachable ? I18n.T("在线", "Online") : I18n.T("离线", "Offline"), res.ElapsedMs, res.Detail));
             return res;
         }
 
@@ -1490,39 +1633,22 @@ namespace NearVeil
             _probeRunning = true;
             try
             {
-                if (Config.TargetBleAddress == 0 && !string.IsNullOrEmpty(Config.TargetName))
-                {
-                    ulong foundBle = await BluetoothHelper.FindMatchingBleAddressAsync(Config.TargetName, Config.TargetAddress);
-                    if (foundBle != 0)
-                    {
-                        Config.TargetBleAddress = foundBle;
-                        SaveConfig();
-                        Log("Linked paired BLE address: " + BluetoothHelper.FormatMac(foundBle));
-                    }
-                }
-
                 BluetoothHelper.ProbeResult res = await BluetoothHelper.ProbePhoneOverTheAirAsync(
                     Config.TargetAddress, Config.TargetBleAddress, Config.TargetName, 6000);
-
-                DateTime now = DateTime.Now;
-                LastProbeTime = now;
-                LastProbeReachable = res.Reachable;
-                _lastProbeSource = res.Source;
-                _lastProbeDetail = res.Detail;
-                _lastProbeMs = res.ElapsedMs;
-
                 if (res.Reachable)
                 {
-                    if (_consecutiveMisses > 0) Log(string.Format("Recovered [{0}] {1} ({2}ms)", res.Source, res.Detail, res.ElapsedMs));
                     _consecutiveMisses = 0;
                     _firstMissAt = DateTime.MinValue;
-                    LastSeenTime = now;
+                    LastSeenTime = DateTime.Now;
                 }
                 else
                 {
-                    if (_consecutiveMisses == 0) _firstMissAt = now;
+                    if (_consecutiveMisses == 0)
+                    {
+                        _firstMissAt = DateTime.Now;
+                        if (!IsLocked) Log(I18n.T("⏳ 蓝牙未响应，开始离开倒计时...", "⏳ Bluetooth unreachable, starting leave timer..."));
+                    }
                     _consecutiveMisses++;
-                    Log(string.Format("Miss #{0} [{1}] {2} ({3}ms)", _consecutiveMisses, res.Source, res.Detail, res.ElapsedMs));
                 }
             }
             finally { _probeRunning = false; }
@@ -1535,60 +1661,63 @@ namespace NearVeil
             {
                 bool ok = await Task.Run(() =>
                 {
-                    try
-                    {
-                        using (Ping p = new Ping())
-                        {
-                            PingReply r = p.Send(host, 1800);
-                            return r != null && r.Status == IPStatus.Success;
-                        }
-                    }
+                    try { using (Ping p = new Ping()) { PingReply r = p.Send(host, 1800); return r != null && r.Status == IPStatus.Success; } }
                     catch { return false; }
                 });
-                LastProbeTime = DateTime.Now;
-                LastProbeReachable = ok;
-                _lastProbeSource = "LAN";
-                _lastProbeDetail = ok ? "ICMP OK" : "No reply";
                 if (ok)
                 {
-                    if (_consecutiveMisses > 0) Log("Ping recovered: " + host);
                     _consecutiveMisses = 0;
                     _firstMissAt = DateTime.MinValue;
                     LastSeenTime = DateTime.Now;
                 }
                 else
                 {
-                    if (_consecutiveMisses == 0) _firstMissAt = DateTime.Now;
+                    if (_consecutiveMisses == 0)
+                    {
+                        _firstMissAt = DateTime.Now;
+                        if (!IsLocked) Log(I18n.T("⏳ 局域网 Ping 无响应，开始倒计时...", "⏳ LAN ping timeout, starting leave timer..."));
+                    }
                     _consecutiveMisses++;
-                    Log(string.Format("Ping miss #{0}: {1}", _consecutiveMisses, host));
                 }
             }
             finally { _probeRunning = false; }
         }
 
-        public void Lock(string reason)
+        public void Lock(string reason, bool isManual)
         {
             if (IsLocked) return;
             IsLocked = true;
             AllowCurtainClose = false;
+            _lockedAt = DateTime.Now;
             _arriveStartedAt = DateTime.MinValue;
-            Log("Veiled: " + reason);
+            if (isManual) _manualLockHoldUntil = DateTime.Now.AddSeconds(10);
+
+            Config.LastLockAt = _lockedAt.ToString("HH:mm:ss");
+            SaveConfig();
+
+            Log(string.Format(I18n.T("🔒 已锁屏 · {0}", "🔒 Veiled · {0}"), reason));
             ShowCurtains();
             UpdateTrayUi();
         }
 
-        public void Unlock(string reason)
+        public void Unlock(string reason, bool isManual)
         {
             if (!IsLocked) return;
             IsLocked = false;
             AllowCurtainClose = true;
             _awayStartedAt = DateTime.MinValue;
             _arriveStartedAt = DateTime.MinValue;
-            if (reason.IndexOf("Manual", StringComparison.OrdinalIgnoreCase) >= 0 || reason.Contains("手动"))
-            {
-                _manualUnlockCooldownUntil = DateTime.Now.AddSeconds(30);
-            }
-            Log("Unveiled: " + reason);
+            _awayLoggedForCurrentEpisode = false;
+            _manualLockHoldUntil = DateTime.MinValue;
+            if (isManual) _manualUnlockCooldownUntil = DateTime.Now.AddSeconds(25);
+
+            int durSec = _lockedAt == DateTime.MinValue ? 0 : Math.Max(0, (int)(DateTime.Now - _lockedAt).TotalSeconds);
+            Config.LastUnlockAt = DateTime.Now.ToString("HH:mm:ss");
+            Config.LastLockDurationSec = durSec;
+            SaveConfig();
+
+            Log(string.Format(I18n.T("🔓 已解锁 · {0}（本次共锁屏 {1}）", "🔓 Unveiled · {0} (veiled for {1})"),
+                reason, I18n.FormatDuration(durSec)));
             CloseCurtains();
             UpdateTrayUi();
         }
@@ -1610,10 +1739,7 @@ namespace NearVeil
         private void CloseCurtains()
         {
             AllowCurtainClose = true;
-            foreach (LockCurtainForm f in _curtains)
-            {
-                try { f.Close(); f.Dispose(); } catch { }
-            }
+            foreach (LockCurtainForm f in _curtains) { try { f.Close(); f.Dispose(); } catch { } }
             _curtains.Clear();
         }
 
@@ -1661,17 +1787,16 @@ namespace NearVeil
         private Button _btnBack;
         private Button _btnNext;
 
-        // Step 1 controls
         private Label _lblBtStatus;
         private ComboBox _cmbPhone;
         private DeviceCandidate _chosenDevice;
         private ulong _chosenBleAddr;
+        private int _calibratedPeakRssi = 0;
 
-        // Step 2 controls
         private Label _lblTestResult;
-        private Button _btnRunTest;
+        private Button _btnCalibrate;
+        private ComboBox _cmbPreset;
 
-        // Step 3 controls
         private TextBox _txtPin;
         private CheckBox _chkDisableDynLock;
         private CheckBox _chkAutoStart;
@@ -1680,8 +1805,8 @@ namespace NearVeil
         {
             _controller = controller;
             Text = I18n.T("NearVeil · 初次配置向导", "NearVeil · Setup Wizard");
-            Icon = controller.CreateAppIcon(UiTheme.AccentBlue);
-            Size = new Size(500, 390);
+            Icon = UiTheme.GetEmbeddedExeIcon();
+            Size = new Size(508, 412);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -1696,39 +1821,39 @@ namespace NearVeil
         {
             _lblStepBadge = new Label();
             _lblStepBadge.Location = new Point(24, 18);
-            _lblStepBadge.Size = new Size(440, 20);
+            _lblStepBadge.Size = new Size(448, 20);
             _lblStepBadge.Font = UiTheme.FontUi(8.5f, FontStyle.Bold);
             _lblStepBadge.ForeColor = UiTheme.AccentBlue;
             Controls.Add(_lblStepBadge);
 
             _lblHeading = new Label();
             _lblHeading.Location = new Point(24, 40);
-            _lblHeading.Size = new Size(440, 28);
+            _lblHeading.Size = new Size(448, 28);
             _lblHeading.Font = UiTheme.FontUi(13f, FontStyle.Bold);
             _lblHeading.ForeColor = UiTheme.TextPrimary;
             Controls.Add(_lblHeading);
 
             _lblSub = new Label();
             _lblSub.Location = new Point(24, 70);
-            _lblSub.Size = new Size(440, 22);
+            _lblSub.Size = new Size(448, 22);
             _lblSub.Font = UiTheme.FontUi(9f, FontStyle.Regular);
             _lblSub.ForeColor = UiTheme.TextSecondary;
             Controls.Add(_lblSub);
 
-            _body = UiTheme.CreateCard(24, 102, 436, 182);
+            _body = UiTheme.CreateCard(24, 102, 444, 202);
             Controls.Add(_body);
 
             _btnBack = new Button();
             _btnBack.Text = I18n.T("上一步", "Back");
             UiTheme.StyleSecondaryButton(_btnBack);
-            _btnBack.Location = new Point(24, 302);
+            _btnBack.Location = new Point(24, 320);
             _btnBack.Size = new Size(92, 34);
             _btnBack.Click += (s, e) => { if (_step > 0) RenderStep(_step - 1); };
             Controls.Add(_btnBack);
 
             _btnNext = new Button();
             UiTheme.StylePrimaryButton(_btnNext);
-            _btnNext.Location = new Point(320, 302);
+            _btnNext.Location = new Point(328, 320);
             _btnNext.Size = new Size(140, 34);
             _btnNext.Click += OnNextClick;
             Controls.Add(_btnNext);
@@ -1743,12 +1868,12 @@ namespace NearVeil
             if (step == 0)
             {
                 _lblStepBadge.Text = I18n.T("步骤 1 / 3", "STEP 1 OF 3");
-                _lblHeading.Text = I18n.T("连接并选择你的手机", "Select Your Phone");
-                _lblSub.Text = I18n.T("离开自动遮罩，靠近自动解锁，不影响后台工作。", "Auto-veils when away, unlocks on return without pausing tasks.");
+                _lblHeading.Text = I18n.T("配对并选择你的手机", "Select Your Phone");
+                _lblSub.Text = I18n.T("离开工位自动遮屏，回来自动解锁，不中断后台工作。", "Auto-veils when away, unlocks on return without pausing tasks.");
                 _btnNext.Text = I18n.T("下一步", "Next");
 
                 _lblBtStatus = new Label();
-                _lblBtStatus.Location = new Point(18, 18);
+                _lblBtStatus.Location = new Point(18, 20);
                 _lblBtStatus.Size = new Size(240, 22);
                 _lblBtStatus.ForeColor = UiTheme.TextSecondary;
                 _lblBtStatus.Text = I18n.T("正在检测蓝牙...", "Checking Bluetooth...");
@@ -1757,28 +1882,27 @@ namespace NearVeil
                 Button btnPair = new Button();
                 btnPair.Text = I18n.T("打开系统蓝牙配对", "Pair in Windows");
                 UiTheme.StyleSecondaryButton(btnPair);
-                btnPair.Location = new Point(268, 12);
+                btnPair.Location = new Point(276, 14);
                 btnPair.Size = new Size(150, 30);
                 btnPair.Click += (s, e) => { try { Process.Start("ms-settings:bluetooth"); } catch { } };
                 _body.Controls.Add(btnPair);
 
                 Label lblPick = new Label();
                 lblPick.Text = I18n.T("已配对手机：", "Paired Phone:");
-                lblPick.Location = new Point(18, 60);
+                lblPick.Location = new Point(18, 66);
                 lblPick.AutoSize = true;
-                lblPick.ForeColor = UiTheme.TextPrimary;
                 _body.Controls.Add(lblPick);
 
                 _cmbPhone = new ComboBox();
                 _cmbPhone.DropDownStyle = ComboBoxStyle.DropDownList;
-                _cmbPhone.Location = new Point(18, 86);
-                _cmbPhone.Size = new Size(400, 28);
+                _cmbPhone.Location = new Point(18, 92);
+                _cmbPhone.Size = new Size(408, 28);
                 _body.Controls.Add(_cmbPhone);
 
                 Button btnRefresh = new Button();
                 btnRefresh.Text = I18n.T("刷新设备列表", "Refresh List");
                 UiTheme.StyleSecondaryButton(btnRefresh);
-                btnRefresh.Location = new Point(18, 130);
+                btnRefresh.Location = new Point(18, 138);
                 btnRefresh.Size = new Size(124, 30);
                 btnRefresh.Click += (s, e) => LoadDevicesForWizardAsync();
                 _body.Controls.Add(btnRefresh);
@@ -1788,35 +1912,51 @@ namespace NearVeil
             else if (step == 1)
             {
                 _lblStepBadge.Text = I18n.T("步骤 2 / 3", "STEP 2 OF 3");
-                _lblHeading.Text = I18n.T("验证手机信号", "Verify Phone Signal");
-                _lblSub.Text = I18n.T("确认电脑可实时感知：", "Checking live reachability for: ") + (_chosenDevice != null ? _chosenDevice.Name : "");
+                _lblHeading.Text = I18n.T("校准工位距离（建议放 50cm 内）", "Calibrate Desk Distance");
+                _lblSub.Text = I18n.T("把手机放在平时工位位置，点击校准以适配你的蓝牙信号。", "Place phone at your desk (~50cm) to calibrate signal threshold.");
                 _btnNext.Text = I18n.T("下一步", "Next");
 
+                Label lblPre = new Label();
+                lblPre.Text = I18n.T("触发距离档位：", "Distance Preset:");
+                lblPre.Location = new Point(18, 18);
+                lblPre.AutoSize = true;
+                _body.Controls.Add(lblPre);
+
+                _cmbPreset = new ComboBox();
+                _cmbPreset.DropDownStyle = ComboBoxStyle.DropDownList;
+                _cmbPreset.Location = new Point(132, 14);
+                _cmbPreset.Size = new Size(292, 26);
+                _cmbPreset.Items.Add(I18n.PresetDisplay("Desk"));
+                _cmbPreset.Items.Add(I18n.PresetDisplay("Room"));
+                _cmbPreset.Items.Add(I18n.PresetDisplay("Far"));
+                _cmbPreset.SelectedIndex = 0;
+                _body.Controls.Add(_cmbPreset);
+
                 _lblTestResult = new Label();
-                _lblTestResult.Location = new Point(18, 22);
-                _lblTestResult.Size = new Size(400, 52);
-                _lblTestResult.Font = UiTheme.FontUi(10f, FontStyle.Bold);
+                _lblTestResult.Location = new Point(18, 56);
+                _lblTestResult.Size = new Size(408, 56);
+                _lblTestResult.Font = UiTheme.FontUi(9.5f, FontStyle.Bold);
                 _lblTestResult.ForeColor = UiTheme.TextSecondary;
-                _lblTestResult.Text = I18n.T("正在检测手机信号...", "Testing phone signal...");
+                _lblTestResult.Text = I18n.T("正在采样工位蓝牙信号（约 4 秒）...", "Sampling desk BLE signal (~4s)...");
                 _body.Controls.Add(_lblTestResult);
 
-                _btnRunTest = new Button();
-                _btnRunTest.Text = I18n.T("重新测试连接", "Test Again");
-                UiTheme.StyleSecondaryButton(_btnRunTest);
-                _btnRunTest.Location = new Point(18, 92);
-                _btnRunTest.Size = new Size(140, 34);
-                _btnRunTest.Click += (s, e) => RunWizardProbeAsync();
-                _body.Controls.Add(_btnRunTest);
+                _btnCalibrate = new Button();
+                _btnCalibrate.Text = I18n.T("校准当前 50cm 工位", "Calibrate Desk (~50cm)");
+                UiTheme.StyleSecondaryButton(_btnCalibrate);
+                _btnCalibrate.Location = new Point(18, 128);
+                _btnCalibrate.Size = new Size(182, 34);
+                _btnCalibrate.Click += (s, e) => RunWizardCalibrationAsync();
+                _body.Controls.Add(_btnCalibrate);
 
                 Button btnPreview = new Button();
                 btnPreview.Text = I18n.T("预览防窥幕", "Preview Veil");
                 UiTheme.StyleSecondaryButton(btnPreview);
-                btnPreview.Location = new Point(170, 92);
-                btnPreview.Size = new Size(130, 34);
-                btnPreview.Click += (s, e) => _controller.Lock("Preview");
+                btnPreview.Location = new Point(212, 128);
+                btnPreview.Size = new Size(120, 34);
+                btnPreview.Click += (s, e) => _controller.Lock(I18n.T("预览测试", "Preview"), true);
                 _body.Controls.Add(btnPreview);
 
-                RunWizardProbeAsync();
+                RunWizardCalibrationAsync();
             }
             else
             {
@@ -1827,36 +1967,36 @@ namespace NearVeil
 
                 Label lblPin = new Label();
                 lblPin.Text = I18n.T("应急解锁 PIN（可选，至少 4 位）：", "Emergency PIN (optional, 4+ chars):");
-                lblPin.Location = new Point(18, 20);
+                lblPin.Location = new Point(18, 22);
                 lblPin.AutoSize = true;
                 _body.Controls.Add(lblPin);
 
                 _txtPin = new TextBox();
                 _txtPin.PasswordChar = '●';
-                _txtPin.Location = new Point(18, 46);
-                _txtPin.Size = new Size(200, 26);
+                _txtPin.Location = new Point(18, 48);
+                _txtPin.Size = new Size(190, 26);
                 _body.Controls.Add(_txtPin);
 
                 Label lblPinNote = new Label();
                 lblPinNote.Text = string.IsNullOrEmpty(_controller.Config.PinHash)
-                    ? I18n.T("留空则按 Ctrl+Alt+Shift+U 直接解锁", "Leave blank to unlock via hotkey")
+                    ? I18n.T("留空则用快捷键解锁", "Leave blank for hotkey unlock")
                     : I18n.T("留空则保留现有 PIN", "Leave blank to keep existing PIN");
                 lblPinNote.ForeColor = UiTheme.TextMuted;
-                lblPinNote.Location = new Point(230, 50);
+                lblPinNote.Location = new Point(220, 52);
                 lblPinNote.AutoSize = true;
                 _body.Controls.Add(lblPinNote);
 
                 _chkAutoStart = new CheckBox();
                 _chkAutoStart.Text = I18n.T("开机自动启动到系统托盘", "Start silently in tray on Windows login");
                 _chkAutoStart.Checked = true;
-                _chkAutoStart.Location = new Point(18, 96);
+                _chkAutoStart.Location = new Point(18, 102);
                 _chkAutoStart.AutoSize = true;
                 _body.Controls.Add(_chkAutoStart);
 
                 _chkDisableDynLock = new CheckBox();
                 _chkDisableDynLock.Text = I18n.T("关闭系统自带“动态锁”（防止真锁屏中断自动化）", "Disable Windows Dynamic Lock (prevents breaking GUI tasks)");
                 _chkDisableDynLock.Checked = true;
-                _chkDisableDynLock.Location = new Point(18, 128);
+                _chkDisableDynLock.Location = new Point(18, 136);
                 _chkDisableDynLock.AutoSize = true;
                 _body.Controls.Add(_chkDisableDynLock);
             }
@@ -1874,10 +2014,7 @@ namespace NearVeil
 
             List<DeviceCandidate> all = new List<DeviceCandidate>();
             all.AddRange(paired);
-            foreach (var b in bleAdv)
-            {
-                if (!all.Any(x => x.Address == b.Address)) all.Add(b);
-            }
+            foreach (var b in bleAdv) if (!all.Any(x => x.Address == b.Address)) all.Add(b);
 
             _cmbPhone.Items.Clear();
             int sel = -1;
@@ -1895,32 +2032,37 @@ namespace NearVeil
             }
         }
 
-        private async void RunWizardProbeAsync()
+        private async void RunWizardCalibrationAsync()
         {
             if (_chosenDevice == null) return;
-            _btnRunTest.Enabled = false;
+            _btnCalibrate.Enabled = false;
             _lblTestResult.ForeColor = UiTheme.TextSecondary;
-            _lblTestResult.Text = I18n.T("正在实测蓝牙信号...", "Probing Bluetooth radio...");
+            _lblTestResult.Text = I18n.T("正在采样工位 BLE 信号（请保持手机在桌边 4 秒）...", "Sampling desk BLE signal (keep phone near desk for 4s)...");
 
             _chosenBleAddr = await BluetoothHelper.FindMatchingBleAddressAsync(_chosenDevice.Name, _chosenDevice.Address);
-            var res = await _controller.RunDiagnosticProbeAsync(_chosenDevice.Address, _chosenBleAddr, _chosenDevice.Name);
+            int peak = await _controller.CalibrateDeskRssiAsync(_chosenDevice.Address, _chosenBleAddr, _chosenDevice.Name);
             if (IsDisposed) return;
 
-            if (res.Reachable)
+            if (peak < 0)
             {
+                _calibratedPeakRssi = peak;
+                int u = Math.Min(-45, peak - 2);
+                int l = peak - 10;
                 _lblTestResult.ForeColor = UiTheme.StatusGreen;
                 _lblTestResult.Text = string.Format(
-                    I18n.T("✓ 已连通！[{0}] {1}（耗时 {2} ms）", "✓ Connected! [{0}] {1} ({2} ms)"),
-                    res.Source, res.Detail, res.ElapsedMs);
+                    I18n.T("✓ 工位实测信号：{0} dBm\n已自动校准：回到工位 ≥ {1} dBm 解锁 · 离开 < {2} dBm 锁屏",
+                           "✓ Desk baseline: {0} dBm\nCalibrated: Unlock >= {1} dBm · Veil < {2} dBm"),
+                    peak, u, l);
             }
             else
             {
+                _calibratedPeakRssi = 0;
                 _lblTestResult.ForeColor = UiTheme.StatusAmber;
-                _lblTestResult.Text = string.Format(
-                    I18n.T("⚠ 暂未响应（{0}）。请确认手机蓝牙已开且靠近电脑，仍可继续。", "⚠ No response ({0}). Make sure phone Bluetooth is on & nearby."),
-                    res.Detail);
+                _lblTestResult.Text = I18n.T(
+                    "⚠ 4 秒内未捕获 BLE 广播（部分机型熄屏后停止广播）。\n可重试校准，或切到“远距兼容”档位。",
+                    "⚠ No BLE packets seen in 4s. Retry or select 'Far Range' preset.");
             }
-            _btnRunTest.Enabled = true;
+            _btnCalibrate.Enabled = true;
         }
 
         private void OnNextClick(object sender, EventArgs e)
@@ -1929,9 +2071,7 @@ namespace NearVeil
             {
                 if (!(_cmbPhone.SelectedItem is DeviceCandidate))
                 {
-                    MessageBox.Show(
-                        I18n.T("请先配对并选择一台手机设备。", "Please pair and select a phone first."),
-                        "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(I18n.T("请先配对并选择一台手机设备。", "Please pair and select a phone first."), "NearVeil");
                     return;
                 }
                 _chosenDevice = (DeviceCandidate)_cmbPhone.SelectedItem;
@@ -1956,6 +2096,20 @@ namespace NearVeil
                 c.TargetAddressText = _chosenDevice.AddressText;
                 c.TargetName = _chosenDevice.Name;
                 c.TargetBleAddress = _chosenBleAddr;
+
+                int pIdx = _cmbPreset != null ? _cmbPreset.SelectedIndex : 0;
+                if (pIdx == 1) _controller.ApplyPreset("Room");
+                else if (pIdx == 2) _controller.ApplyPreset("Far");
+                else
+                {
+                    _controller.ApplyPreset("Desk");
+                    if (_calibratedPeakRssi < 0)
+                    {
+                        c.UnlockRssi = Math.Min(-45, _calibratedPeakRssi - 2);
+                        c.LockRssi = _calibratedPeakRssi - 10;
+                    }
+                }
+
                 c.MonitoringEnabled = true;
                 c.SetupCompleted = true;
 
@@ -1965,15 +2119,14 @@ namespace NearVeil
                     c.PinHash = SecurityHelper.HashPin(pin, c.PinSalt);
                 }
 
-                if (_chkDisableDynLock.Checked)
-                {
-                    try { BluetoothHelper.SetDynamicLockEnabled(false); } catch { }
-                }
+                if (_chkDisableDynLock.Checked) { try { BluetoothHelper.SetDynamicLockEnabled(false); } catch { } }
                 try { BluetoothHelper.SetAutoStartEnabled(_chkAutoStart.Checked, _controller.ExePath); } catch { }
 
                 _controller.ResetProbeState();
                 _controller.SaveConfig();
-                _controller.Log("Wizard completed · target=" + c.TargetName);
+                _controller.Log(string.Format(I18n.T("✓ 向导配置完成 · {0} · {1} (解锁≥{2}/锁屏<{3} dBm)",
+                    "✓ Setup complete · {0} · {1} (unlock>={2}/lock<{3} dBm)"),
+                    c.TargetName, I18n.PresetDisplay(c.DistancePreset), c.UnlockRssi, c.LockRssi));
                 Close();
                 _controller.ShowMainWindow();
             }
@@ -1985,17 +2138,18 @@ namespace NearVeil
         private readonly GuardController _controller;
         private bool _advancedExpanded = false;
 
-        // Primary Calm View controls
         private Label _lblStatusPill;
         private Label _lblPhoneName;
         private Label _lblSignalDetail;
+        private Label _lblLastLock;
         private Button _btnToggleGuard;
         private Button _btnVeilNow;
         private Button _btnPinQuick;
+        private Button _btnCalibrate;
         private Button _btnAdvToggle;
 
-        // Collapsible Advanced Panel controls
         private System.Windows.Forms.Panel _advPanel;
+        private ComboBox _cmbPreset;
         private ComboBox _cmbMode;
         private TextBox _txtPingHost;
         private NumericUpDown _numLeaveGrace;
@@ -2012,14 +2166,14 @@ namespace NearVeil
         private TextBox _txtLog;
         private System.Windows.Forms.Timer _refreshTimer;
 
-        private const int COMPACT_HEIGHT = 368;
-        private const int EXPANDED_HEIGHT = 724;
+        private const int COMPACT_HEIGHT = 396;
+        private const int EXPANDED_HEIGHT = 780;
 
         public MainForm(GuardController controller)
         {
             _controller = controller;
             Text = "NearVeil";
-            Icon = controller.CreateAppIcon(UiTheme.AccentBlue);
+            Icon = UiTheme.GetEmbeddedExeIcon();
             Size = new Size(496, COMPACT_HEIGHT);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -2032,7 +2186,7 @@ namespace NearVeil
             UpdateLiveView();
 
             _refreshTimer = new System.Windows.Forms.Timer();
-            _refreshTimer.Interval = 1200;
+            _refreshTimer.Interval = 1000;
             _refreshTimer.Tick += (s, e) => UpdateLiveView();
             _refreshTimer.Start();
 
@@ -2044,7 +2198,6 @@ namespace NearVeil
 
         private void BuildUi()
         {
-            // Header: Clean Brand + Semantic Status Pill only (Calm UI)
             Label lblBrand = new Label();
             lblBrand.Text = "NearVeil";
             lblBrand.Font = UiTheme.FontUi(15f, FontStyle.Bold);
@@ -2060,97 +2213,79 @@ namespace NearVeil
             _lblStatusPill.Size = new Size(258, 22);
             Controls.Add(_lblStatusPill);
 
-            // Primary Card: 3 essential chunks (Phone, Guard Toggle, Primary Actions)
-            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 56, 440, 212);
+            // Primary Calm Card
+            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 56, 440, 238);
             Controls.Add(card);
 
             Label lblCapPhone = new Label();
             lblCapPhone.Text = I18n.T("监测手机", "MONITORED PHONE");
             lblCapPhone.Font = UiTheme.FontUi(8f, FontStyle.Bold);
             lblCapPhone.ForeColor = UiTheme.TextMuted;
-            lblCapPhone.Location = new Point(18, 16);
+            lblCapPhone.Location = new Point(18, 14);
             lblCapPhone.AutoSize = true;
             card.Controls.Add(lblCapPhone);
 
             _lblPhoneName = new Label();
             _lblPhoneName.Font = UiTheme.FontUi(12.5f, FontStyle.Bold);
             _lblPhoneName.ForeColor = UiTheme.TextPrimary;
-            _lblPhoneName.Location = new Point(18, 36);
-            _lblPhoneName.Size = new Size(240, 26);
+            _lblPhoneName.Location = new Point(18, 34);
+            _lblPhoneName.Size = new Size(280, 26);
             card.Controls.Add(_lblPhoneName);
 
             _lblSignalDetail = new Label();
             _lblSignalDetail.Font = UiTheme.FontUi(9f, FontStyle.Regular);
             _lblSignalDetail.ForeColor = UiTheme.TextSecondary;
-            _lblSignalDetail.Location = new Point(18, 64);
-            _lblSignalDetail.Size = new Size(280, 22);
+            _lblSignalDetail.Location = new Point(18, 62);
+            _lblSignalDetail.Size = new Size(286, 22);
             card.Controls.Add(_lblSignalDetail);
+
+            _lblLastLock = new Label();
+            _lblLastLock.Font = UiTheme.FontUi(8.5f, FontStyle.Regular);
+            _lblLastLock.ForeColor = UiTheme.TextMuted;
+            _lblLastLock.Location = new Point(18, 86);
+            _lblLastLock.Size = new Size(404, 20);
+            card.Controls.Add(_lblLastLock);
 
             Button btnWizard = new Button();
             btnWizard.Text = I18n.T("更换 / 向导", "Setup Wizard");
             UiTheme.StyleSecondaryButton(btnWizard);
-            btnWizard.Location = new Point(316, 20);
-            btnWizard.Size = new Size(106, 30);
+            btnWizard.Location = new Point(314, 16);
+            btnWizard.Size = new Size(108, 30);
             btnWizard.Click += (s, e) => _controller.ShowSetupWizard();
             card.Controls.Add(btnWizard);
 
-            Button btnTest = new Button();
-            btnTest.Text = I18n.T("测试连通", "Test Signal");
-            UiTheme.StyleSecondaryButton(btnTest);
-            btnTest.Location = new Point(316, 56);
-            btnTest.Size = new Size(106, 30);
-            btnTest.Click += async (s, e) =>
-            {
-                btnTest.Enabled = false;
-                btnTest.Text = I18n.T("探测中...", "Testing...");
-                try
-                {
-                    var res = await _controller.RunDiagnosticProbeAsync(
-                        _controller.Config.TargetAddress, _controller.Config.TargetBleAddress, _controller.Config.TargetName);
-                    MessageBox.Show(string.Format("{0}: {1}\n{2} ms · {3}",
-                        res.Source, res.Reachable ? I18n.T("在线可达", "Reachable") : I18n.T("离线不可达", "Unreachable"),
-                        res.ElapsedMs, res.Detail),
-                        "NearVeil", MessageBoxButtons.OK,
-                        res.Reachable ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-                }
-                finally
-                {
-                    btnTest.Enabled = true;
-                    btnTest.Text = I18n.T("测试连通", "Test Signal");
-                }
-            };
-            card.Controls.Add(btnTest);
+            _btnCalibrate = new Button();
+            _btnCalibrate.Text = I18n.T("校准 50cm", "Calibrate Desk");
+            UiTheme.StyleSecondaryButton(_btnCalibrate);
+            _btnCalibrate.Location = new Point(314, 52);
+            _btnCalibrate.Size = new Size(108, 30);
+            _btnCalibrate.Click += async (s, e) => await RunQuickDeskCalibrationAsync();
+            card.Controls.Add(_btnCalibrate);
 
-            // Hairline divider
             System.Windows.Forms.Panel sep = new System.Windows.Forms.Panel();
             sep.BackColor = UiTheme.BorderHairline;
-            sep.Bounds = new Rectangle(18, 102, 404, 1);
+            sep.Bounds = new Rectangle(18, 118, 404, 1);
             card.Controls.Add(sep);
 
-            // Primary CTA Row
             _btnToggleGuard = new Button();
-            _btnToggleGuard.Location = new Point(18, 118);
+            _btnToggleGuard.Location = new Point(18, 134);
             _btnToggleGuard.Size = new Size(196, 38);
             UiTheme.StylePrimaryButton(_btnToggleGuard);
-            _btnToggleGuard.Click += (s, e) =>
-            {
-                _controller.ToggleMonitoring();
-                UpdateLiveView();
-            };
+            _btnToggleGuard.Click += (s, e) => { _controller.ToggleMonitoring(); UpdateLiveView(); };
             card.Controls.Add(_btnToggleGuard);
 
             _btnVeilNow = new Button();
             _btnVeilNow.Text = I18n.T("立即防窥锁定", "Veil Now");
             UiTheme.StyleSecondaryButton(_btnVeilNow);
-            _btnVeilNow.Location = new Point(226, 118);
+            _btnVeilNow.Location = new Point(226, 134);
             _btnVeilNow.Size = new Size(108, 38);
-            _btnVeilNow.Click += (s, e) => _controller.Lock("Manual");
+            _btnVeilNow.Click += (s, e) => _controller.Lock(I18n.T("手动锁屏", "Manual veil"), true);
             card.Controls.Add(_btnVeilNow);
 
             _btnPinQuick = new Button();
             _btnPinQuick.Text = I18n.T("解锁 PIN", "PIN");
             UiTheme.StyleSecondaryButton(_btnPinQuick);
-            _btnPinQuick.Location = new Point(342, 118);
+            _btnPinQuick.Location = new Point(342, 134);
             _btnPinQuick.Size = new Size(80, 38);
             _btnPinQuick.Click += (s, e) => PromptQuickPin();
             card.Controls.Add(_btnPinQuick);
@@ -2159,13 +2294,14 @@ namespace NearVeil
             lblFootHint.Text = I18n.T("快捷键：Ctrl+Alt+Shift+L 锁定  ·  Ctrl+Alt+Shift+U 解锁", "Hotkeys: Ctrl+Alt+Shift+L veil  ·  Ctrl+Alt+Shift+U unveil");
             lblFootHint.Font = UiTheme.FontUi(8.5f, FontStyle.Regular);
             lblFootHint.ForeColor = UiTheme.TextMuted;
-            lblFootHint.Location = new Point(18, 174);
+            lblFootHint.Location = new Point(18, 192);
             lblFootHint.AutoSize = true;
             card.Controls.Add(lblFootHint);
 
             // Progressive Disclosure Toggle
             _btnAdvToggle = new Button();
-            _btnAdvToggle.Text = I18n.T("▸ 高级设置（模式、延迟、RSSI、保活、日志）", "▸ Advanced Settings (Mode, Timing, RSSI, Keep-Awake, Logs)");
+            _btnAdvToggle.UseMnemonic = false;
+            _btnAdvToggle.Text = I18n.T("▸ 高级设置与锁屏日志（距离档位、阈值、保活）", "▸ Advanced Settings & Logs (Range, Thresholds, Keep-Awake)");
             _btnAdvToggle.FlatStyle = FlatStyle.Flat;
             _btnAdvToggle.FlatAppearance.BorderSize = 0;
             _btnAdvToggle.BackColor = UiTheme.BgPage;
@@ -2173,37 +2309,84 @@ namespace NearVeil
             _btnAdvToggle.Font = UiTheme.FontUi(9f, FontStyle.Bold);
             _btnAdvToggle.TextAlign = ContentAlignment.MiddleLeft;
             _btnAdvToggle.Cursor = Cursors.Hand;
-            _btnAdvToggle.Location = new Point(18, 280);
+            _btnAdvToggle.Location = new Point(18, 306);
             _btnAdvToggle.Size = new Size(442, 30);
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            // Collapsible Advanced Panel (Hidden by default)
-            _advPanel = UiTheme.CreateCard(20, 316, 440, 356);
+            _advPanel = UiTheme.CreateCard(20, 342, 440, 386);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
+        }
+
+        private async Task RunQuickDeskCalibrationAsync()
+        {
+            if (_controller.Config.TargetAddress == 0)
+            {
+                _controller.ShowSetupWizard();
+                return;
+            }
+            _btnCalibrate.Enabled = false;
+            _btnCalibrate.Text = I18n.T("采样中...", "Sampling...");
+            try
+            {
+                int peak = await _controller.CalibrateDeskRssiAsync(
+                    _controller.Config.TargetAddress, _controller.Config.TargetBleAddress, _controller.Config.TargetName);
+                if (peak < 0)
+                {
+                    int unlock = Math.Min(-45, peak - 2);
+                    int lockR = peak - 10;
+                    _controller.Config.DistancePreset = "Desk";
+                    _controller.Config.UnlockRssi = unlock;
+                    _controller.Config.LockRssi = lockR;
+                    _controller.SaveConfig();
+                    LoadConfigToUi();
+                    _controller.Log(string.Format(I18n.T("✓ 50cm 工位校准完成：实测 {0} dBm → 解锁≥{1} / 锁屏<{2} dBm",
+                        "✓ Desk calibrated: {0} dBm → unlock>={1} / lock<{2} dBm"), peak, unlock, lockR));
+                    MessageBox.Show(string.Format(
+                        I18n.T("校准成功！\n\n当前桌边实测信号：{0} dBm\n• 回到工位自动解锁：≥ {1} dBm\n• 离开工位自动锁屏：< {2} dBm",
+                               "Calibrated!\n\nMeasured desk baseline: {0} dBm\n• Auto-unlock: >= {1} dBm\n• Auto-veil: < {2} dBm"),
+                        peak, unlock, lockR), "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    MessageBox.Show(I18n.T("4 秒内未收到手机 BLE 广播，请确认手机蓝牙已开启并靠近电脑。",
+                        "No BLE packets received in 4s. Ensure phone Bluetooth is ON and near your desk."),
+                        "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            finally
+            {
+                _btnCalibrate.Enabled = true;
+                _btnCalibrate.Text = I18n.T("校准 50cm", "Calibrate Desk");
+            }
         }
 
         private void BuildAdvancedContent(System.Windows.Forms.Panel p)
         {
             int y = 14;
 
-            Label lblMode = new Label();
-            lblMode.Text = I18n.T("检测模式：", "Mode:");
-            lblMode.Location = new Point(14, y + 3);
-            lblMode.AutoSize = true;
-            p.Controls.Add(lblMode);
+            Label lblPre = new Label();
+            lblPre.Text = I18n.T("距离档位：", "Range:");
+            lblPre.Location = new Point(14, y + 3);
+            lblPre.AutoSize = true;
+            p.Controls.Add(lblPre);
 
-            _cmbMode = new ComboBox();
-            _cmbMode.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cmbMode.Location = new Point(92, y);
-            _cmbMode.Size = new Size(216, 25);
-            _cmbMode.Items.Add(I18n.T("智能蓝牙（推荐）", "Smart Bluetooth (Recommended)"));
-            _cmbMode.Items.Add(I18n.T("BLE RSSI 距离阈值", "BLE RSSI Threshold"));
-            _cmbMode.Items.Add(I18n.T("局域网 Ping（备用）", "LAN Wi-Fi Ping (Fallback)"));
-            _cmbMode.SelectedIndexChanged += (s, e) => UpdateAdvFieldStates();
-            p.Controls.Add(_cmbMode);
+            _cmbPreset = new ComboBox();
+            _cmbPreset.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbPreset.Location = new Point(92, y);
+            _cmbPreset.Size = new Size(216, 25);
+            _cmbPreset.Items.Add(I18n.PresetDisplay("Desk"));
+            _cmbPreset.Items.Add(I18n.PresetDisplay("Room"));
+            _cmbPreset.Items.Add(I18n.PresetDisplay("Far"));
+            _cmbPreset.SelectedIndexChanged += (s, e) =>
+            {
+                if (_cmbPreset.SelectedIndex == 0) { _numUnlockRssi.Value = -62; _numLockRssi.Value = -71; }
+                else if (_cmbPreset.SelectedIndex == 1) { _numUnlockRssi.Value = -70; _numLockRssi.Value = -80; }
+                UpdateAdvFieldStates();
+            };
+            p.Controls.Add(_cmbPreset);
 
             _cmbLang = new ComboBox();
             _cmbLang.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -2214,50 +2397,62 @@ namespace NearVeil
             _cmbLang.Items.Add("English");
             p.Controls.Add(_cmbLang);
 
-            y += 34;
+            y += 32;
 
-            Label lblIp = new Label();
-            lblIp.Text = I18n.T("备用 IP：", "LAN IP:");
-            lblIp.Location = new Point(14, y + 3);
-            lblIp.AutoSize = true;
-            p.Controls.Add(lblIp);
+            Label lblMode = new Label();
+            lblMode.Text = I18n.T("探测通道：", "Mode:");
+            lblMode.Location = new Point(14, y + 3);
+            lblMode.AutoSize = true;
+            p.Controls.Add(lblMode);
+
+            _cmbMode = new ComboBox();
+            _cmbMode.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbMode.Location = new Point(92, y);
+            _cmbMode.Size = new Size(158, 25);
+            _cmbMode.Items.Add(I18n.T("智能蓝牙（推荐）", "Smart Bluetooth"));
+            _cmbMode.Items.Add(I18n.T("纯 BLE 广播", "BLE Only"));
+            _cmbMode.Items.Add(I18n.T("局域网 Ping", "LAN Ping"));
+            _cmbMode.SelectedIndexChanged += (s, e) => UpdateAdvFieldStates();
+            p.Controls.Add(_cmbMode);
 
             _txtPingHost = new TextBox();
-            _txtPingHost.Location = new Point(92, y);
-            _txtPingHost.Size = new Size(140, 24);
+            _txtPingHost.Location = new Point(260, y);
+            _txtPingHost.Size = new Size(164, 24);
             p.Controls.Add(_txtPingHost);
 
-            AddCompactNum(p, I18n.T("不透明度%:", "Opacity%:"), 246, y, 60, 100, out _numOpacity);
+            y += 32;
 
-            y += 34;
+            AddCompactNum(p, I18n.T("离开缓冲(s):", "Leave(s):"), 14, y, 5, 180, out _numLeaveGrace);
+            AddCompactNum(p, I18n.T("不透明度%:", "Opacity%:"), 226, y, 60, 100, out _numOpacity);
 
-            AddCompactNum(p, I18n.T("离开缓冲(s):", "Leave(s):"), 14, y, 6, 180, out _numLeaveGrace);
-            AddCompactNum(p, I18n.T("探测间隔(s):", "Probe(s):"), 226, y, 3, 30, out _numProbeInterval);
+            y += 32;
 
-            y += 34;
+            AddCompactNum(p, I18n.T("锁屏 < dBm:", "Lock dBm:"), 14, y, -100, -40, out _numLockRssi);
+            AddCompactNum(p, I18n.T("解锁 ≥ dBm:", "Unlock dBm:"), 226, y, -95, -30, out _numUnlockRssi);
 
-            AddCompactNum(p, I18n.T("锁定 dBm:", "Lock dBm:"), 14, y, -100, -40, out _numLockRssi);
-            AddCompactNum(p, I18n.T("解锁 dBm:", "Unlock dBm:"), 226, y, -95, -30, out _numUnlockRssi);
+            y += 32;
 
-            y += 34;
+            AddCompactNum(p, I18n.T("探测间隔(s):", "Probe(s):"), 14, y, 3, 30, out _numProbeInterval);
+
+            _chkAutoStart = new CheckBox();
+            _chkAutoStart.Text = I18n.T("开机自启", "Auto-Start");
+            _chkAutoStart.Location = new Point(226, y + 2);
+            _chkAutoStart.AutoSize = true;
+            p.Controls.Add(_chkAutoStart);
+
+            y += 30;
 
             _chkKeepSysAwake = new CheckBox();
-            _chkKeepSysAwake.Text = I18n.T("防止睡眠", "Keep Awake");
+            _chkKeepSysAwake.Text = I18n.T("防止电脑睡眠", "Keep PC Awake");
             _chkKeepSysAwake.Location = new Point(14, y);
             _chkKeepSysAwake.AutoSize = true;
             p.Controls.Add(_chkKeepSysAwake);
 
             _chkKeepDispAwake = new CheckBox();
-            _chkKeepDispAwake.Text = I18n.T("保持亮屏(GUI)", "Keep Display");
-            _chkKeepDispAwake.Location = new Point(136, y);
+            _chkKeepDispAwake.Text = I18n.T("保持亮屏（保护GUI自动化）", "Keep Display On (GUI Tasks)");
+            _chkKeepDispAwake.Location = new Point(160, y);
             _chkKeepDispAwake.AutoSize = true;
             p.Controls.Add(_chkKeepDispAwake);
-
-            _chkAutoStart = new CheckBox();
-            _chkAutoStart.Text = I18n.T("开机自启", "Auto-Start");
-            _chkAutoStart.Location = new Point(282, y);
-            _chkAutoStart.AutoSize = true;
-            p.Controls.Add(_chkAutoStart);
 
             y += 28;
 
@@ -2272,28 +2467,24 @@ namespace NearVeil
             UiTheme.StyleSecondaryButton(_btnFixDynLock);
             _btnFixDynLock.Location = new Point(324, y);
             _btnFixDynLock.Size = new Size(100, 26);
-            _btnFixDynLock.Click += (s, e) =>
-            {
-                try { BluetoothHelper.SetDynamicLockEnabled(false); CheckDynLock(); }
-                catch { }
-            };
+            _btnFixDynLock.Click += (s, e) => { try { BluetoothHelper.SetDynamicLockEnabled(false); CheckDynLock(); } catch { } };
             p.Controls.Add(_btnFixDynLock);
 
             y += 32;
 
             Button btnSaveAdv = new Button();
-            btnSaveAdv.Text = I18n.T("保存高级设置", "Save Advanced Settings");
+            btnSaveAdv.Text = I18n.T("保存高级设置", "Save Settings");
             UiTheme.StylePrimaryButton(btnSaveAdv);
             btnSaveAdv.Location = new Point(14, y);
-            btnSaveAdv.Size = new Size(180, 30);
+            btnSaveAdv.Size = new Size(156, 30);
             btnSaveAdv.Click += (s, e) => SaveAdvancedFromUi();
             p.Controls.Add(btnSaveAdv);
 
             Button btnOpenDir = new Button();
-            btnOpenDir.Text = I18n.T("打开程序目录", "Open Folder");
+            btnOpenDir.Text = I18n.T("打开日志目录", "Open Folder");
             UiTheme.StyleSecondaryButton(btnOpenDir);
-            btnOpenDir.Location = new Point(204, y);
-            btnOpenDir.Size = new Size(110, 30);
+            btnOpenDir.Location = new Point(180, y);
+            btnOpenDir.Size = new Size(116, 30);
             btnOpenDir.Click += (s, e) => { try { Process.Start("explorer.exe", _controller.BaseDir); } catch { } };
             p.Controls.Add(btnOpenDir);
 
@@ -2307,7 +2498,7 @@ namespace NearVeil
             _txtLog.ForeColor = Color.FromArgb(203, 213, 225);
             _txtLog.Font = new Font("Consolas", 8.5f);
             _txtLog.Location = new Point(14, y);
-            _txtLog.Size = new Size(412, 92);
+            _txtLog.Size = new Size(412, 98);
             p.Controls.Add(_txtLog);
         }
 
@@ -2333,13 +2524,17 @@ namespace NearVeil
             _advPanel.Visible = _advancedExpanded;
             Height = _advancedExpanded ? EXPANDED_HEIGHT : COMPACT_HEIGHT;
             _btnAdvToggle.Text = _advancedExpanded
-                ? I18n.T("▾ 收起高级设置", "▾ Hide Advanced Settings")
-                : I18n.T("▸ 高级设置（模式、延迟、RSSI、保活、日志）", "▸ Advanced Settings (Mode, Timing, RSSI, Keep-Awake, Logs)");
+                ? I18n.T("▾ 收起高级设置与日志", "▾ Hide Advanced Settings & Logs")
+                : I18n.T("▸ 高级设置与锁屏日志（距离档位、阈值、保活）", "▸ Advanced Settings & Logs (Range, Thresholds, Keep-Awake)");
         }
 
         private void LoadConfigToUi()
         {
             AppConfig c = _controller.Config;
+            if (c.DistancePreset == "Room") _cmbPreset.SelectedIndex = 1;
+            else if (c.DistancePreset == "Far") _cmbPreset.SelectedIndex = 2;
+            else _cmbPreset.SelectedIndex = 0;
+
             if (c.Mode == "BLE") _cmbMode.SelectedIndex = 1;
             else if (c.Mode == "WiFiPing") _cmbMode.SelectedIndex = 2;
             else _cmbMode.SelectedIndex = 0;
@@ -2349,7 +2544,7 @@ namespace NearVeil
             else _cmbLang.SelectedIndex = 0;
 
             _txtPingHost.Text = c.PingHost ?? "";
-            _numLeaveGrace.Value = Clamp(c.LeaveGraceSeconds, 6, 180);
+            _numLeaveGrace.Value = Clamp(c.LeaveGraceSeconds, 5, 180);
             _numProbeInterval.Value = Clamp(c.ProbeIntervalSeconds, 3, 30);
             _numOpacity.Value = Clamp(c.OpacityPercent, 60, 100);
             _numLockRssi.Value = Clamp(c.LockRssi, -100, -40);
@@ -2363,10 +2558,12 @@ namespace NearVeil
 
         private void UpdateAdvFieldStates()
         {
-            int idx = _cmbMode.SelectedIndex;
-            _txtPingHost.Enabled = (idx == 2);
-            _numLockRssi.Enabled = (idx == 1);
-            _numUnlockRssi.Enabled = (idx == 1);
+            bool isPing = _cmbMode.SelectedIndex == 2;
+            bool isFar = _cmbPreset.SelectedIndex == 2;
+            _txtPingHost.Enabled = isPing;
+            _cmbPreset.Enabled = !isPing;
+            _numLockRssi.Enabled = !isPing && !isFar;
+            _numUnlockRssi.Enabled = !isPing && !isFar;
         }
 
         private void CheckDynLock()
@@ -2382,6 +2579,10 @@ namespace NearVeil
         private void SaveAdvancedFromUi()
         {
             AppConfig c = _controller.Config;
+            if (_cmbPreset.SelectedIndex == 1) c.DistancePreset = "Room";
+            else if (_cmbPreset.SelectedIndex == 2) c.DistancePreset = "Far";
+            else c.DistancePreset = "Desk";
+
             if (_cmbMode.SelectedIndex == 1) c.Mode = "BLE";
             else if (_cmbMode.SelectedIndex == 2) c.Mode = "WiFiPing";
             else c.Mode = "Hybrid";
@@ -2409,11 +2610,13 @@ namespace NearVeil
 
             _controller.ResetProbeState();
             _controller.SaveConfig();
-            _controller.Log("Advanced settings saved");
+            _controller.Log(string.Format(I18n.T("✓ 高级设置已保存 · {0} (解锁≥{1} / 锁屏<{2} dBm)",
+                "✓ Settings saved · {0} (unlock>={1} / lock<{2} dBm)"),
+                I18n.PresetDisplay(c.DistancePreset), c.UnlockRssi, c.LockRssi));
 
             string msg = oldLang != c.Language
-                ? I18n.T("已保存。语言切换将在下次启动后完全生效。", "Saved. Language change applies fully on next launch.")
-                : I18n.T("高级设置已保存并生效。", "Advanced settings saved.");
+                ? I18n.T("已保存。语言切换将在下次启动后完全生效。", "Saved. Language change applies on next launch.")
+                : I18n.T("高级设置已保存并生效。", "Settings saved.");
             MessageBox.Show(msg, "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -2422,6 +2625,7 @@ namespace NearVeil
             using (Form dlg = new Form())
             {
                 dlg.Text = I18n.T("设置应急解锁 PIN", "Emergency Unlock PIN");
+                dlg.Icon = UiTheme.GetEmbeddedExeIcon();
                 dlg.Size = new Size(340, 175);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
@@ -2454,22 +2658,13 @@ namespace NearVeil
                         MessageBox.Show(I18n.T("至少输入 4 位字符。", "Use at least 4 characters."), "NearVeil");
                         return;
                     }
-                    if (pin.Length == 0)
-                    {
-                        _controller.Config.PinSalt = "";
-                        _controller.Config.PinHash = "";
-                    }
-                    else
-                    {
-                        _controller.Config.PinSalt = SecurityHelper.CreateSalt();
-                        _controller.Config.PinHash = SecurityHelper.HashPin(pin, _controller.Config.PinSalt);
-                    }
+                    if (pin.Length == 0) { _controller.Config.PinSalt = ""; _controller.Config.PinHash = ""; }
+                    else { _controller.Config.PinSalt = SecurityHelper.CreateSalt(); _controller.Config.PinHash = SecurityHelper.HashPin(pin, _controller.Config.PinSalt); }
                     _controller.SaveConfig();
                     dlg.DialogResult = DialogResult.OK;
                     dlg.Close();
                 };
                 dlg.Controls.Add(btnOk);
-
                 dlg.ShowDialog(this);
                 UpdateLiveView();
             }
@@ -2481,7 +2676,7 @@ namespace NearVeil
 
             if (_controller.IsLocked)
             {
-                _lblStatusPill.Text = I18n.T("● 已防窥锁定", "● Veiled");
+                _lblStatusPill.Text = I18n.T("● 已锁屏遮罩", "● Veiled");
                 _lblStatusPill.ForeColor = UiTheme.AccentBlue;
             }
             else if (_controller.Config.MonitoringEnabled)
@@ -2497,6 +2692,7 @@ namespace NearVeil
 
             _lblPhoneName.Text = _controller.GetTargetDisplay();
             _lblSignalDetail.Text = _controller.LastStateMessage;
+            _lblLastLock.Text = _controller.GetLastLockSummaryText();
 
             if (_controller.Config.MonitoringEnabled)
             {
@@ -2536,13 +2732,31 @@ namespace NearVeil
     static class Program
     {
         private static Mutex _mutex;
+        private static EventWaitHandle _showEvent;
+        private static bool _shuttingDown = false;
 
         [STAThread]
         static void Main(string[] args)
         {
+            const string mutexName = @"Local\NearVeil_SingleInstance";
+            const string eventName = @"Local\NearVeil_ShowMainWindow";
+
             bool createdNew;
-            _mutex = new Mutex(true, @"Local\NearVeil_SingleInstance", out createdNew);
-            if (!createdNew) return;
+            _mutex = new Mutex(true, mutexName, out createdNew);
+            if (!createdNew)
+            {
+                // Wake up the already-running tray instance so clicking Start Menu / Exe always brings NearVeil to front!
+                try
+                {
+                    EventWaitHandle ev = EventWaitHandle.OpenExisting(eventName);
+                    ev.Set();
+                    ev.Dispose();
+                }
+                catch { }
+                return;
+            }
+
+            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, eventName);
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -2568,6 +2782,23 @@ namespace NearVeil
             string baseDir = Path.GetDirectoryName(Application.ExecutablePath);
             GuardController controller = new GuardController(baseDir, cliLang);
 
+            Thread wakeupListener = new Thread(() =>
+            {
+                while (!_shuttingDown)
+                {
+                    try
+                    {
+                        if (_showEvent.WaitOne(500) && !_shuttingDown)
+                        {
+                            controller.ShowFromExternalSignal();
+                        }
+                    }
+                    catch { break; }
+                }
+            });
+            wakeupListener.IsBackground = true;
+            wakeupListener.Start();
+
             if (!silent)
             {
                 bool needWizard = forceWizard || (!controller.Config.SetupCompleted && controller.Config.TargetAddress == 0 && string.IsNullOrEmpty(controller.Config.PingHost));
@@ -2575,9 +2806,15 @@ namespace NearVeil
                 else controller.ShowMainWindow();
             }
 
-            Application.ApplicationExit += (s, e) => controller.Dispose();
+            Application.ApplicationExit += (s, e) =>
+            {
+                _shuttingDown = true;
+                try { _showEvent.Set(); } catch { }
+                controller.Dispose();
+            };
             Application.Run();
             GC.KeepAlive(_mutex);
+            GC.KeepAlive(_showEvent);
         }
     }
 }
