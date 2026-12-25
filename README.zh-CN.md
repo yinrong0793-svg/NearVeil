@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6.svg)](#快速开始)
-[![Binary Size](https://img.shields.io/badge/体积-~85%20KB-22C55E.svg)](#为什么需要-nearveil)
+[![Binary Size](https://img.shields.io/badge/体积-~155%20KB-22C55E.svg)](#为什么需要-nearveil)
 [![Dependencies](https://img.shields.io/badge/外部依赖-零依赖-6366F1.svg)](#源码-2-秒本地编译)
 [![Release](https://img.shields.io/github/v/release/yinrong0793-svg/NearVeil?color=2563EB)](https://github.com/yinrong0793-svg/NearVeil/releases)
 
@@ -35,7 +35,7 @@ NearVeil 用多屏防窥幕替代系统硬锁屏，让桌面会话 100% 保持�
 | 不中断有头浏览器 / GUI / AI Agent | **否**（切入安全桌面会卡死） | **否**（真锁屏） | **是（桌面会话全程活跃）** |
 | 手机端零安装 App | 支持 | 需装 App + 登录组件 | **支持（iPhone / Android 通用）** |
 | 不修改 Windows 登录组件 | 是 | 否（注入 Credential Provider） | **是（零系统侵入）** |
-| 体积与依赖 | 系统自带 | 50~150 MB | **单文件 ~85 KB（零依赖）** |
+| 体积与依赖 | 系统自带 | 50~150 MB | **单文件 ~155 KB（零依赖）** |
 
 ---
 
@@ -68,11 +68,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## 核心能力：双点校准 2～3 秒快锁、防息屏误锁与 UU 远程穿透
+## 核心能力：v1.4 防误锁引擎、多源融合、防漏密焦点护盾与 UU 远程穿透
 
-- **双点后台「校准解锁距离」+ CUSUM 2～3 秒快锁（v1.3 新增）**：第 1 步测**在位解锁位置**（20～45s，可自由切窗办公，同时测算小米/安卓息屏静默间隔防误锁），第 2 步测**离开即锁边界**（10s），自动算出最佳分界线并给出 dB 区分度体检；移开手机 **约 1.5 秒即出 46% 渐暗预告幕（余光立见、动键鼠秒退），约 2.5～3 秒拉满全黑锁屏**，回来 **<1 秒自动解锁**，零 AI 费用、手机零额外耗电。
-- **手工持久锁（下班长时间离开 + 兼容 UU 远程 / ToDesk / 向日葵）**：点击主界面 **「手工持久锁」** 后，**完全禁用蓝牙靠近自动解锁**（杜绝误解锁）；同时启用 Windows 原生 **`WDA_EXCLUDEFROMCAPTURE`** + 点击穿透——**旁人在电脑前只能看到全黑锁屏界面，但你通过 UU 远程回家连入时可正常看到真实桌面并自由操作**！
-- **多距离档位 + 物理边界说明**：提供「工位近距」「中距」「远距兼容」与「局域网 Ping」；2.4GHz 蓝牙受人体遮挡与多径反射影响（静止也会有 ±8～12 dBm 波动），无 UWB/NFC 硬件无法做到厘米级绝对精度，双点校准后实测办公区可稳定做到 **约 0.5～1.2m 回到桌边解锁 / 2～3 秒移开快锁**。
+- **v1.4 防误锁蓝牙引擎（600ms 多信道聚包 + 键鼠活跃防误锁 + 双次 9s GATT 探活）**：合并 Active 扫描 `ScanResponse` 1ms 重复包并取 37/38/39 信道峰值过滤多径跳水；键鼠活跃时不误触发快锁，小米/安卓息屏静默需连续 2 次 9s GATT 不可达才判离线，并持续落盘 `telemetry.csv` 遥测便于排障。
+- **可选本地离线摄像头人脸融合（默认关闭，零上传不存图）**：调用 Windows 自带离线 WinRT `FaceDetector`，可在托盘或高级设置一键切换 **按需验证（平时不亮灯，仅蓝牙转弱/静默时抓 1 帧）** 或 **低频常驻（每 2.5s）**，彻底解决 2.4GHz 蓝牙 50cm/100cm 重叠难题；**解锁仍强制要求已配对手机蓝牙在附近**（不靠单人脸解锁，防照片/旁人误解）。
+- **4 层防密码泄露焦点护盾**：本地锁屏与解锁弹窗强制抢前台焦点、禁中文输入法、蓝/黄边框显性提示聚焦状态；并用底层 `WH_KEYBOARD_LL` 钩子拦截所有非 NearVeil 前台窗口的物理按键（彻底杜绝输 PIN 时误发到后台聊天窗口），同时按 `LLKHF_INJECTED` 放行脚本注入输入，不中断后台 AI 与 GUI 自动化。
+- **手工持久锁（下班长时间离开 + 兼容 UU 远程 / ToDesk / 向日葵）**：点击主界面 **「手工持久锁」** 后完全禁用蓝牙自动解锁，同时启用 **`WDA_EXCLUDEFROMCAPTURE`** + 点击穿透，旁人只见黑屏锁幕，远控软件仍可正常操作真实桌面。
+- **双点后台校准 + 物理边界说明**：2.4GHz 蓝牙静止放桌上也会出现 10～30 dB 瞬时多径波动，纯蓝牙难以做到 50cm 厘米级精准截断；建议对近距精度有高要求时开启内置 **按需本地人脸融合（蓝牙 + 键鼠 + 离线人脸三源投票）**。
 
 <p align="center">
   <img src="assets/calibrate-zh.png" alt="后台校准解锁距离" width="52%" />

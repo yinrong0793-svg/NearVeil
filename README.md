@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6.svg)](#quick-start)
-[![Binary Size](https://img.shields.io/badge/Size-~85%20KB-22C55E.svg)](#why-nearveil)
+[![Binary Size](https://img.shields.io/badge/Size-~155%20KB-22C55E.svg)](#why-nearveil)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero-6366F1.svg)](#build-from-source)
 [![Release](https://img.shields.io/github/v/release/yinrong0793-svg/NearVeil?color=2563EB)](https://github.com/yinrong0793-svg/NearVeil/releases)
 
@@ -35,7 +35,7 @@ NearVeil replaces hard lock screens with a lightweight, multi-monitor **privacy 
 | Keeps headed browser / GUI / AI agents running | **No** (Secure Desktop blocks GUI) | **No** (real OS lock) | **Yes** |
 | Works without installing any phone app | Yes | No (mobile app + login plugin) | **Yes (iPhone & Android)** |
 | Modifies Windows Credential Provider | No | Yes (system login hook) | **No** |
-| Binary size & runtime | Built-in | 50–150 MB + background service | **~85 KB native C# (0 deps)** |
+| Binary size & runtime | Built-in | 50–150 MB + background service | **~155 KB native C# (0 deps)** |
 
 ---
 
@@ -81,14 +81,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## How Detection, Dual-Point Calibration & Manual Remote Lock Work
+## How Detection, Anti-False-Lock, Multi-Signal Fusion & Remote Lock Work
 
-1. **CUSUM 2–3s Fast Lock + 1.5s Pre-Dimming Veil (Default):** Replaces slow windowed delays with a sequential **CUSUM change-point detector** running on active BLE packets (~250ms tick). Single-packet multipath spikes are ignored, while genuinely walking away dims the screen to a 46% translucent preview in **~1.5s** (instantly cancellable by moving mouse/key or returning) and snaps to full 96% opaque veil in **~2.5–3s**. Returning unlocks in **<1s**.
-2. **2-Step Dual-Point Background Calibration (`Calibrate Distance`):** Step 1 samples your **Desk (Unlock) Zone** (20–45s, switch windows freely while it runs) to measure stationary RSSI variance and screen-off BLE silence gaps; Step 2 samples your **Leave (Fast-Lock) Boundary** (10s) to compute the exact optimal separation threshold and report signal separability (dB).
-3. **Manual Persistent Lock (After-Work + Remote Desktop Passthrough):** Click **Manual Lock** (or `Ctrl+Alt+Shift+L`) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to anyone standing by your monitor — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly!
-4. **Room (~1.5–3.5 m), Far Range, & LAN Wi-Fi Ping Modes:** Switchable anytime in collapsed Advanced Settings.
+1. **v1.4 Anti-False-Lock BLE Engine (600ms Burst Coalescing + Active-Input Guard + 2-Strike GATT):** Collapses Active-scan `ScanResponse` 1ms duplicates and takes the peak across BLE channels 37/38/39 inside each 600ms burst to reject indoor multipath fades. Never triggers false locks while you are actively typing/mousing (`GetLastInputInfo`), requires 2 consecutive 9s `BLE-GATT` probe misses before declaring a screen-off Android/Xiaomi phone offline, and records full audit trails to `telemetry.csv`.
+2. **Optional Local Offline Camera Face Fusion (Zero Cloud, Zero Disk Writes):** Built-in Windows WinRT `FaceDetector` (disabled by default; opt-in via tray or Advanced Settings as **On-Demand** with LED off during normal work, or **Continuous** every 2.5s). Eliminates 2.4 GHz 50 cm vs 100 cm RSSI overlap while still **requiring paired phone Bluetooth to unlock** (never face-only unlock).
+3. **4-Layer PIN Focus & Anti-Keystroke-Leak Guard:** Forces foreground focus onto the PIN input (`AttachThreadInput` + `ImeMode.Disable` + visual focus border) and activates a low-level `WH_KEYBOARD_LL` guard during local locks that swallows stray physical keystrokes whenever foreground focus is not NearVeil (so passwords can never leak into a hidden chat window), while passing `LLKHF_INJECTED` synthetic events so background AI/GUI automation keeps running uninterrupted.
+4. **Manual Persistent Lock (After-Work + Remote Desktop Passthrough):** Click **Manual Lock** (or `Ctrl+Alt+Shift+L`) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to anyone standing by your monitor — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly!
+5. **2-Step Dual-Point Calibration, Room / Far Range & LAN Wi-Fi Ping Modes:** Switchable anytime in collapsed Advanced Settings.
 
-> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±8–12 dBm due to body orientation and multipath reflection, so an exact ±5 cm cutoff at 50 cm is physically impossible without UWB/NFC hardware. Using **30–45s Calibration + peak filtering**, real-world office accuracy is typically **~0.5–1.2 m unlock / ~1.5–2.5 m lock**.
+> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±10–25 dBm on a stationary desk due to channel fading and body shielding, so an exact 50 cm cutoff via pure Bluetooth alone is physically impossible without UWB/NFC. For tight 50 cm accuracy, pair Bluetooth with the built-in **On-Demand Local Camera Face Fusion** (BLE + keyboard/mouse + offline WinRT `FaceDetector`).
 
 ---
 

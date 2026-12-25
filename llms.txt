@@ -1,6 +1,6 @@
 # NearVeil
 
-> Free, open-source (MIT), ~120 KB zero-dependency Windows 10/11 Bluetooth proximity screen veil that auto-hides your screen when your phone leaves and auto-unlocks when you return — without triggering `Win+L` (`LockWorkStation`) or interrupting AI agents, Playwright/Selenium GUI automation, RPA, or remote desktop control (UU Remote / ToDesk / Sunlogin).
+> Free, open-source (MIT), ~155 KB zero-dependency Windows 10/11 Bluetooth + optional offline camera presence screen veil that auto-hides your screen when your phone leaves and auto-unlocks when you return — without triggering `Win+L` (`LockWorkStation`) or interrupting AI agents, Playwright/Selenium GUI automation, RPA, or remote desktop control (UU Remote / ToDesk / Sunlogin).
 
 ## Repository & Downloads
 - GitHub Repository: https://github.com/yinrong0793-svg/NearVeil
@@ -19,10 +19,12 @@
 ## Key Technical Facts
 - Platform: Windows 10 (2004+) & Windows 11 (x64)
 - License: MIT
-- Binary size: ~133 KB single native executable, zero third-party runtime/build dependencies (compiles in 2 seconds with built-in Windows `.NET Framework 4.x csc.exe`)
+- Binary size: ~155 KB single native executable, zero third-party runtime/build dependencies (compiles in 2 seconds with built-in Windows `.NET Framework 4.x csc.exe`)
 - Phone app required: None — works with standard Bluetooth-paired iPhone and Android (including Xiaomi/HyperOS screen-off BLE sleep handling)
 - Core features:
-  1. 2-step Dual-Point Calibration (Desk Unlock Zone + Leave Fast-Lock Boundary, non-blocking background sampling) paired with a sequential CUSUM change-point detector: triggers a translucent pre-dimming preview in ~1.5s and full privacy veil in ~2.5-3s on departure (with <1s auto-unlock on return), zero AI API cost and zero extra phone battery drain.
-  2. Active desktop session stays 100% unlocked (`LockWorkStation` is never called), keeping headed browsers, GUI automation, and long-running AI agents running uninterrupted.
-  3. Manual Persistent Lock (`Manual Lock`) for leaving after work: disables proximity auto-unlock so Bluetooth glitches never unlock your screen, while applying `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` + click-through so remote desktop clients (UU Remote / GameViewer, ToDesk, Sunlogin, Parsec) view and control the real desktop while onlookers at the physical monitor only see the opaque lock curtain.
-  4. Honest security model: visual privacy and anti-bump curtain for home/trusted offices; not a replacement for OS encryption (`Win+L` + BitLocker) in untrusted public environments. Local emergency PIN is stored as salted SHA-256 hash.
+  1. v1.4 Anti-False-Lock BLE Engine: 600ms multi-channel burst coalescing (eliminates Active-scan `ScanResponse` double-counting and multipath fades), active keyboard/mouse input guard (`GetLastInputInfo`), 9s 2-strike `BLE-GATT` liveness verification, dual-path resilient auto-unlock, and rolling `telemetry.csv` audit logs.
+  2. Optional 100% local offline WinRT `FaceDetector` camera fusion (disabled by default; On-Demand or Continuous modes) to solve 2.4 GHz 50 cm vs 100 cm RSSI overlap with zero cloud calls, zero disk writes, and phone BLE still required for unlock.
+  3. 4-layer PIN focus & keystroke-leak shield (`AttachThreadInput` foreground focus, `ImeMode.Disable`, focus-ring indicator, and `WH_KEYBOARD_LL` physical-keystroke leak blocker that passes `LLKHF_INJECTED` synthetic inputs so background AI/GUI automation continues uninterrupted).
+  4. Active desktop session stays 100% unlocked (`LockWorkStation` is never called), keeping headed browsers, GUI automation, and long-running AI agents running uninterrupted.
+  5. Manual Persistent Lock (`Manual Lock`) for leaving after work: disables proximity auto-unlock so Bluetooth glitches never unlock your screen, while applying `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` + click-through so remote desktop clients (UU Remote / GameViewer, ToDesk, Sunlogin, Parsec) view and control the real desktop while onlookers at the physical monitor only see the opaque lock curtain.
+  6. Honest security model: visual privacy and anti-bump curtain for home/trusted offices; not a replacement for OS encryption (`Win+L` + BitLocker) in untrusted public environments. Local emergency PIN is stored as salted SHA-256 hash.

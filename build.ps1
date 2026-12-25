@@ -23,6 +23,8 @@ if (-not (Test-Path $csc)) {
 $winmdDevices    = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Devices.winmd'
 $winmdFoundation = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Foundation.winmd'
 $winmdStorage    = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Storage.winmd'
+$winmdMedia      = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Media.winmd'
+$winmdGraphics   = Join-Path $env:WINDIR 'System32\WinMetadata\Windows.Graphics.winmd'
 $sysWinRtInterop = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime.InteropServices.WindowsRuntime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.InteropServices.WindowsRuntime.dll'
 $sysRuntime      = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.dll'
 $sysTasks        = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Threading.Tasks\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Threading.Tasks.dll'
@@ -42,6 +44,8 @@ $argsList += @(
     "/reference:$winmdDevices",
     "/reference:$winmdFoundation",
     "/reference:$winmdStorage",
+    "/reference:$winmdMedia",
+    "/reference:$winmdGraphics",
     "/reference:$sysWinRtInterop",
     "/reference:$sysRuntime",
     "/reference:$sysTasks",

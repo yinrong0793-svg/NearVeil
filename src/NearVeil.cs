@@ -21,11 +21,17 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
 using Windows.Devices.Radios;
+using Windows.Graphics.Imaging;
+using Windows.Media.Capture;
+using Windows.Media.FaceAnalysis;
+using Windows.Media.MediaProperties;
+using Windows.Storage.Streams;
 
 namespace NearVeil
 {
     public class AppConfig
     {
+        public int ConfigVersion { get; set; }
         public bool SetupCompleted { get; set; }
         public bool MonitoringEnabled { get; set; }
         public string Language { get; set; } // "auto", "zh", "en"
@@ -50,6 +56,7 @@ namespace NearVeil
         public bool KeepSystemAwake { get; set; }
         public bool KeepDisplayAwake { get; set; }
         public bool RemoteCapturePassthrough { get; set; }
+        public string CameraAssistMode { get; set; } // "Off", "OnDemand", "Continuous"
         public string PinSalt { get; set; }
         public string PinHash { get; set; }
         public string LastLockAt { get; set; }
@@ -58,6 +65,7 @@ namespace NearVeil
 
         public AppConfig()
         {
+            ConfigVersion = 0;
             SetupCompleted = false;
             MonitoringEnabled = false;
             Language = "auto";
@@ -68,20 +76,21 @@ namespace NearVeil
             TargetAddressText = "";
             TargetBleAddress = 0;
             PingHost = "";
-            LockRssi = -73;
-            UnlockRssi = -63;
+            LockRssi = -74;
+            UnlockRssi = -60;
             NearBaselineRssi = -50;
-            AwayBaselineRssi = -66;
+            AwayBaselineRssi = -70;
             FastLockEnabled = true;
             PreDimEnabled = true;
             LeaveGraceSeconds = 10;
-            BleSilentTimeoutSeconds = 30;
+            BleSilentTimeoutSeconds = 45;
             ArriveConfirmSeconds = 1;
             ProbeIntervalSeconds = 8;
             OpacityPercent = 96;
             KeepSystemAwake = true;
             KeepDisplayAwake = true;
             RemoteCapturePassthrough = true;
+            CameraAssistMode = "Off";
             PinSalt = "";
             PinHash = "";
             LastLockAt = "";
@@ -233,6 +242,108 @@ namespace NearVeil
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
+
+        public const int WH_KEYBOARD_LL = 13;
+        public const int WM_KEYDOWN = 0x0100;
+        public const int WM_SYSKEYDOWN = 0x0104;
+        public const uint LLKHF_INJECTED = 0x00000010;
+        public const int SW_SHOW = 5;
+
+        public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode;
+            public uint scanCode;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetFocus(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vKey);
+
+        public static bool ForceForegroundWindow(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == hWnd) return true;
+                uint unusedPid;
+                uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out unusedPid) : 0;
+                uint myThread = GetCurrentThreadId();
+                bool attached = false;
+                try
+                {
+                    if (fgThread != 0 && fgThread != myThread)
+                    {
+                        attached = AttachThreadInput(fgThread, myThread, true);
+                    }
+                    ShowWindow(hWnd, SW_SHOW);
+                    BringWindowToTop(hWnd);
+                    SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetForegroundWindow(hWnd);
+                    SetFocus(hWnd);
+                }
+                finally
+                {
+                    if (attached) AttachThreadInput(fgThread, myThread, false);
+                }
+                return GetForegroundWindow() == hWnd;
+            }
+            catch { return false; }
+        }
+
+        public static bool IsForegroundOwnedByProcess(uint pid)
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                uint fgPid;
+                GetWindowThreadProcessId(fg, out fgPid);
+                return fgPid == pid;
+            }
+            catch { return false; }
+        }
     }
 
     static class SecurityHelper
@@ -267,6 +378,7 @@ namespace NearVeil
     static class WinRtHelper
     {
         private static readonly MethodInfo _asTaskGeneric;
+        private static readonly MethodInfo _asTaskAction;
 
         static WinRtHelper()
         {
@@ -275,12 +387,15 @@ namespace NearVeil
             for (int i = 0; i < methods.Length; i++)
             {
                 MethodInfo m = methods[i];
-                if (m.Name == "AsTask" && m.IsGenericMethodDefinition && m.GetParameters().Length == 1)
+                if (m.Name == "AsTask" && m.GetParameters().Length == 1)
                 {
-                    if (m.GetParameters()[0].ParameterType.Name == "IAsyncOperation`1")
+                    if (m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.Name == "IAsyncOperation`1")
                     {
                         _asTaskGeneric = m;
-                        break;
+                    }
+                    else if (!m.IsGenericMethodDefinition && m.GetParameters()[0].ParameterType.Name == "IAsyncAction")
+                    {
+                        _asTaskAction = m;
                     }
                 }
             }
@@ -290,6 +405,165 @@ namespace NearVeil
         {
             MethodInfo closed = _asTaskGeneric.MakeGenericMethod(typeof(T));
             return (Task<T>)closed.Invoke(null, new object[] { asyncOp });
+        }
+
+        public static Task AsTask(object asyncAction)
+        {
+            return (Task)_asTaskAction.Invoke(null, new object[] { asyncAction });
+        }
+    }
+
+    public enum CameraPresenceStatus
+    {
+        Unavailable = 0,
+        FacePresent = 1,
+        NoFace = 2
+    }
+
+    public class CameraPresenceResult
+    {
+        public CameraPresenceStatus Status { get; set; }
+        public int FaceCount { get; set; }
+        public long ElapsedMs { get; set; }
+        public string Detail { get; set; }
+    }
+
+    public sealed class CameraPresenceVerifier : IDisposable
+    {
+        private readonly object _lock = new object();
+        private MediaCapture _persistentCapture;
+        private FaceDetector _detector;
+
+        public static bool IsFaceDetectorSupported()
+        {
+            try { return FaceDetector.IsSupported; }
+            catch { return false; }
+        }
+
+        public void ReleasePersistentCamera()
+        {
+            MediaCapture cap = null;
+            lock (_lock)
+            {
+                cap = _persistentCapture;
+                _persistentCapture = null;
+            }
+            if (cap != null)
+            {
+                try { cap.Dispose(); } catch { }
+            }
+        }
+
+        public async Task<CameraPresenceResult> CheckOnceAsync(bool keepSessionOpen, int timeoutMs)
+        {
+            if (!IsFaceDetectorSupported())
+            {
+                return new CameraPresenceResult { Status = CameraPresenceStatus.Unavailable, Detail = "FaceDetectorUnsupported" };
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            Task<CameraPresenceResult> work = Task.Run(async () =>
+            {
+                MediaCapture cap = null;
+                bool ownsCap = false;
+                try
+                {
+                    if (keepSessionOpen)
+                    {
+                        lock (_lock) { cap = _persistentCapture; }
+                    }
+                    if (cap == null)
+                    {
+                        cap = new MediaCapture();
+                        MediaCaptureInitializationSettings settings = new MediaCaptureInitializationSettings();
+                        settings.StreamingCaptureMode = StreamingCaptureMode.Video;
+                        settings.MemoryPreference = MediaCaptureMemoryPreference.Cpu;
+                        await WinRtHelper.AsTask(cap.InitializeAsync(settings));
+                        if (keepSessionOpen)
+                        {
+                            lock (_lock)
+                            {
+                                if (_persistentCapture != null) { try { _persistentCapture.Dispose(); } catch { } }
+                                _persistentCapture = cap;
+                            }
+                        }
+                        else
+                        {
+                            ownsCap = true;
+                        }
+                    }
+
+                    if (_detector == null)
+                    {
+                        _detector = await WinRtHelper.AsTask<FaceDetector>(FaceDetector.CreateAsync());
+                    }
+
+                    using (InMemoryRandomAccessStream stream = new InMemoryRandomAccessStream())
+                    {
+                        ImageEncodingProperties enc = ImageEncodingProperties.CreateJpeg();
+                        await WinRtHelper.AsTask(cap.CapturePhotoToStreamAsync(enc, stream));
+                        stream.Seek(0);
+
+                        BitmapDecoder decoder = await WinRtHelper.AsTask<BitmapDecoder>(BitmapDecoder.CreateAsync(stream));
+                        SoftwareBitmap rawBmp = await WinRtHelper.AsTask<SoftwareBitmap>(decoder.GetSoftwareBitmapAsync());
+                        SoftwareBitmap grayBmp = null;
+                        try
+                        {
+                            if (rawBmp.BitmapPixelFormat == BitmapPixelFormat.Gray8)
+                            {
+                                grayBmp = rawBmp;
+                                rawBmp = null;
+                            }
+                            else
+                            {
+                                grayBmp = SoftwareBitmap.Convert(rawBmp, BitmapPixelFormat.Gray8);
+                            }
+
+                            IList<DetectedFace> faces = await WinRtHelper.AsTask<IList<DetectedFace>>(_detector.DetectFacesAsync(grayBmp));
+                            int cnt = faces == null ? 0 : faces.Count;
+                            sw.Stop();
+                            return new CameraPresenceResult
+                            {
+                                Status = cnt > 0 ? CameraPresenceStatus.FacePresent : CameraPresenceStatus.NoFace,
+                                FaceCount = cnt,
+                                ElapsedMs = sw.ElapsedMilliseconds,
+                                Detail = cnt > 0 ? ("faces=" + cnt) : "empty"
+                            };
+                        }
+                        finally
+                        {
+                            if (grayBmp != null) { try { grayBmp.Dispose(); } catch { } }
+                            if (rawBmp != null) { try { rawBmp.Dispose(); } catch { } }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (keepSessionOpen) ReleasePersistentCamera();
+                    sw.Stop();
+                    return new CameraPresenceResult
+                    {
+                        Status = CameraPresenceStatus.Unavailable,
+                        ElapsedMs = sw.ElapsedMilliseconds,
+                        Detail = ex.GetType().Name
+                    };
+                }
+                finally
+                {
+                    if (ownsCap && cap != null) { try { cap.Dispose(); } catch { } }
+                }
+            });
+
+            Task done = await Task.WhenAny(work, Task.Delay(timeoutMs));
+            if (done == work) return await work;
+            if (keepSessionOpen) ReleasePersistentCamera();
+            sw.Stop();
+            return new CameraPresenceResult { Status = CameraPresenceStatus.Unavailable, ElapsedMs = sw.ElapsedMilliseconds, Detail = "Timeout" };
+        }
+
+        public void Dispose()
+        {
+            ReleasePersistentCamera();
         }
     }
 
@@ -828,6 +1102,7 @@ namespace NearVeil
         private Label _lblStatus;
         private Label _lblSessionNote;
         private Label _lblHint;
+        private System.Windows.Forms.Panel _pinWrap;
         private TextBox _txtPin;
         private Button _btnUnlock;
         private Label _lblError;
@@ -855,11 +1130,39 @@ namespace NearVeil
             else BuildSecondaryUi();
 
             _uiTimer = new System.Windows.Forms.Timer();
-            _uiTimer.Interval = 1000;
+            _uiTimer.Interval = 500;
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
 
             Resize += (s, e) => CenterCard();
+            MouseDown += (s, e) => { if (_isPrimary && !_remoteClickThrough) FocusPinBox(); };
+            KeyPress += (s, e) =>
+            {
+                if (_isPrimary && !_remoteClickThrough && _txtPin != null && !_txtPin.Focused && !char.IsControl(e.KeyChar))
+                {
+                    FocusPinBox();
+                    _txtPin.AppendText(e.KeyChar.ToString());
+                    e.Handled = true;
+                }
+            };
+            Activated += (s, e) => UpdateFocusVisual();
+            Deactivate += (s, e) => UpdateFocusVisual();
+            Shown += (s, e) =>
+            {
+                if (_isPrimary && !_remoteClickThrough)
+                {
+                    FocusPinBox();
+                    System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+                    t.Interval = 120;
+                    t.Tick += (ts, te) =>
+                    {
+                        t.Stop();
+                        t.Dispose();
+                        if (!IsDisposed && Visible) FocusPinBox();
+                    };
+                    t.Start();
+                }
+            };
             Load += (s, e) =>
             {
                 CenterCard();
@@ -907,6 +1210,7 @@ namespace NearVeil
             _card = new System.Windows.Forms.Panel();
             _card.Size = new Size(520, 410);
             _card.BackColor = Color.FromArgb(18, 24, 38);
+            _card.MouseDown += (s, e) => { if (!_remoteClickThrough) FocusPinBox(); };
             _card.Paint += (s, e) =>
             {
                 using (Pen pen = new Pen(Color.FromArgb(42, 56, 80), 1))
@@ -983,24 +1287,34 @@ namespace NearVeil
 
                 if (hasPin)
                 {
+                    _pinWrap = new System.Windows.Forms.Panel();
+                    _pinWrap.Bounds = new Rectangle(114, 312, 190, 40);
+                    _pinWrap.BackColor = UiTheme.StatusAmber;
+                    _pinWrap.Padding = new Padding(2);
+                    _pinWrap.MouseDown += (s, e) => FocusPinBox();
+                    _card.Controls.Add(_pinWrap);
+
                     _txtPin = new TextBox();
                     _txtPin.PasswordChar = '●';
+                    _txtPin.ImeMode = ImeMode.Disable;
                     _txtPin.Font = new Font("Segoe UI", 13.5f, FontStyle.Regular);
                     _txtPin.BackColor = Color.FromArgb(11, 15, 23);
                     _txtPin.ForeColor = Color.White;
-                    _txtPin.BorderStyle = BorderStyle.FixedSingle;
+                    _txtPin.BorderStyle = BorderStyle.None;
                     _txtPin.TextAlign = HorizontalAlignment.Center;
-                    _txtPin.Bounds = new Rectangle(116, 314, 186, 36);
+                    _txtPin.Dock = DockStyle.Fill;
+                    _txtPin.GotFocus += (s, e) => UpdateFocusVisual();
+                    _txtPin.LostFocus += (s, e) => UpdateFocusVisual();
                     _txtPin.KeyDown += (s, e) =>
                     {
                         if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; TryManualUnlock(); }
                     };
-                    _card.Controls.Add(_txtPin);
+                    _pinWrap.Controls.Add(_txtPin);
 
                     _btnUnlock = new Button();
                     _btnUnlock.Text = I18n.T("解锁", "Unlock");
                     UiTheme.StylePrimaryButton(_btnUnlock);
-                    _btnUnlock.Bounds = new Rectangle(312, 314, 94, 36);
+                    _btnUnlock.Bounds = new Rectangle(314, 314, 94, 36);
                     _btnUnlock.Click += (s, e) => TryManualUnlock();
                     _card.Controls.Add(_btnUnlock);
                 }
@@ -1041,7 +1355,22 @@ namespace NearVeil
 
         public void FocusPinBox()
         {
-            if (_isPrimary && _txtPin != null) { Activate(); _txtPin.Focus(); }
+            if (!_isPrimary || _remoteClickThrough || IsDisposed || !Visible) return;
+            NativeMethods.ForceForegroundWindow(Handle);
+            Activate();
+            if (_txtPin != null && !_txtPin.IsDisposed) _txtPin.Focus();
+            UpdateFocusVisual();
+        }
+
+        private void UpdateFocusVisual()
+        {
+            if (!_isPrimary || _remoteClickThrough || IsDisposed || _txtPin == null || _pinWrap == null || _lblHint == null) return;
+            bool focused = _txtPin.Focused && NativeMethods.GetForegroundWindow() == Handle;
+            _pinWrap.BackColor = focused ? UiTheme.AccentBlue : UiTheme.StatusAmber;
+            _lblHint.ForeColor = focused ? Color.FromArgb(147, 197, 253) : Color.FromArgb(251, 191, 36);
+            _lblHint.Text = focused
+                ? I18n.T("✓ 密码框已锁定焦点，请直接输入 PIN（按回车解锁）", "✓ PIN box focused — safe to type (press Enter)")
+                : I18n.T("⚠ 请点击密码框聚焦（后台误输入已自动拦截）", "⚠ Click PIN box to focus (background typing blocked)");
         }
 
         private void TryManualUnlock()
@@ -1062,6 +1391,7 @@ namespace NearVeil
         private void OnUiTick(object sender, EventArgs e)
         {
             UpdateStatus();
+            UpdateFocusVisual();
             if (!IsDisposed && Visible)
             {
                 NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
@@ -1168,7 +1498,9 @@ namespace NearVeil
         private bool _probeRunning = false;
         private bool _silentCheckInFlight = false;
         private bool _silentCheckConfirmedGone = false;
+        private int _silentGattFailCount = 0;
         private DateTime _lastSilentCheckAt = DateTime.MinValue;
+        private DateTime _lastGattAliveAt = DateTime.MinValue;
         private DateTime _nextProbeTime = DateTime.MinValue;
         private DateTime _manualUnlockCooldownUntil = DateTime.MinValue;
         private DateTime _manualLockHoldUntil = DateTime.MinValue;
@@ -1180,7 +1512,35 @@ namespace NearVeil
         private double _cusumScore = 0;
         private int _cusumWeakCount = 0;
         private DateTime _cusumStartedAt = DateTime.MinValue;
+        private DateTime _cusumLastWeakAt = DateTime.MinValue;
         private int _lastRawRssi = 0;
+        private int _lastBurstRssi = 0;
+        private DateTime _lastCommittedBurstAt = DateTime.MinValue;
+        private int _deskStableStreak = 0;
+        private int _unlockRecoveryStreak = 0;
+        private bool _burstPending = false;
+        private DateTime _burstStart = DateTime.MinValue;
+        private int _burstMaxRssi = -127;
+        private int _burstRawCount = 0;
+        private readonly object _burstLock = new object();
+        private readonly List<int> _recentBurstHistory = new List<int>();
+        private readonly object _telemetryLock = new object();
+        private DateTime _lastActiveGuardLogAt = DateTime.MinValue;
+        private readonly uint _currentPid = (uint)Process.GetCurrentProcess().Id;
+        private IntPtr _kbHookHandle = IntPtr.Zero;
+        private NativeMethods.LowLevelKeyboardProc _kbHookProc;
+        private volatile bool _kbGuardForPinDialog = false;
+        private Form _activePinDialog;
+        private DateTime _lastRefocusPostAt = DateTime.MinValue;
+        private readonly CameraPresenceVerifier _cameraVerifier = new CameraPresenceVerifier();
+        private bool _camCheckInFlight = false;
+        private DateTime _lastCamCheckAt = DateTime.MinValue;
+        private DateTime _lastCamFaceSeenAt = DateTime.MinValue;
+        private DateTime _lastCamNoFaceAt = DateTime.MinValue;
+        private int _camConsecutiveNoFace = 0;
+        private ToolStripMenuItem _mnuCamOff;
+        private ToolStripMenuItem _mnuCamOnDemand;
+        private ToolStripMenuItem _mnuCamContinuous;
         private readonly object _cusumLock = new object();
         private bool _awayLoggedForCurrentEpisode = false;
         private int _consecutiveMisses = 0;
@@ -1276,13 +1636,13 @@ namespace NearVeil
             Config.DistancePreset = preset;
             if (preset == "Desk")
             {
-                Config.UnlockRssi = -62;
-                Config.LockRssi = -71;
+                Config.UnlockRssi = -60;
+                Config.LockRssi = -74;
             }
             else if (preset == "Room")
             {
-                Config.UnlockRssi = -70;
-                Config.LockRssi = -80;
+                Config.UnlockRssi = -68;
+                Config.LockRssi = -82;
             }
         }
 
@@ -1298,25 +1658,41 @@ namespace NearVeil
                     if (loaded != null)
                     {
                         Config = loaded;
+                        bool migrated = false;
                         if (string.IsNullOrEmpty(Config.Language)) Config.Language = "auto";
                         if (string.IsNullOrEmpty(Config.Mode)) Config.Mode = "Hybrid";
+                        if (string.IsNullOrEmpty(Config.CameraAssistMode)) Config.CameraAssistMode = "Off";
                         if (string.IsNullOrEmpty(Config.DistancePreset))
                         {
                             Config.DistancePreset = "Desk";
-                            if (Config.UnlockRssi <= -68) Config.UnlockRssi = -62;
-                            if (Config.LockRssi <= -78) Config.LockRssi = -71;
+                            if (Config.UnlockRssi <= -68) Config.UnlockRssi = -60;
+                            if (Config.LockRssi <= -78) Config.LockRssi = -74;
                         }
                         if (Config.ArriveConfirmSeconds < 1) Config.ArriveConfirmSeconds = 1;
-                        if (Config.BleSilentTimeoutSeconds < 15) Config.BleSilentTimeoutSeconds = 30;
-                        // Ensure v1.3 fast-lock defaults on upgraded v1.2 configs
+                        if (Config.BleSilentTimeoutSeconds < 15) Config.BleSilentTimeoutSeconds = 45;
                         if (Config.NearBaselineRssi == 0) Config.NearBaselineRssi = Config.UnlockRssi + 4;
                         if (Config.AwayBaselineRssi == 0) Config.AwayBaselineRssi = Config.LockRssi - 4;
+                        if (Config.ConfigVersion < 4)
+                        {
+                            // v1.4 anti-false-lock guardrail migration for overly tight legacy calibrations
+                            if (Config.DistancePreset == "Desk")
+                            {
+                                if (Config.UnlockRssi > -58) Config.UnlockRssi = -60;
+                                if (Config.LockRssi > Math.Min(Config.UnlockRssi - 12, -72))
+                                    Config.LockRssi = Math.Min(Config.UnlockRssi - 12, -74);
+                            }
+                            if (Config.BleSilentTimeoutSeconds < 45) Config.BleSilentTimeoutSeconds = 45;
+                            Config.ConfigVersion = 4;
+                            migrated = true;
+                        }
+                        if (migrated) SaveConfig();
                         return;
                     }
                 }
             }
             catch { }
             Config = new AppConfig();
+            Config.ConfigVersion = 4;
             SaveConfig();
         }
 
@@ -1412,6 +1788,19 @@ namespace NearVeil
             _arriveStartedAt = DateTime.MinValue;
             _awayLoggedForCurrentEpisode = false;
             _nextProbeTime = DateTime.MinValue;
+            _silentGattFailCount = 0;
+            _silentCheckConfirmedGone = false;
+            _deskStableStreak = 0;
+            _unlockRecoveryStreak = 0;
+            _camConsecutiveNoFace = 0;
+            _lastCamNoFaceAt = DateTime.MinValue;
+            if (Config == null || Config.CameraAssistMode != "Continuous") _cameraVerifier.ReleasePersistentCamera();
+            lock (_burstLock)
+            {
+                _burstPending = false;
+                _burstRawCount = 0;
+                _burstMaxRssi = -127;
+            }
             ResetCusum();
             ClosePreDims();
         }
@@ -1423,7 +1812,63 @@ namespace NearVeil
                 _cusumScore = 0;
                 _cusumWeakCount = 0;
                 _cusumStartedAt = DateTime.MinValue;
+                _cusumLastWeakAt = DateTime.MinValue;
             }
+        }
+
+        private string GetRecentBurstsTag()
+        {
+            lock (_rssiSamples)
+            {
+                if (_recentBurstHistory.Count == 0) return "";
+                return string.Join(",", _recentBurstHistory.Select(x => x.ToString()).ToArray());
+            }
+        }
+
+        private void LogTelemetry(string ev, int burstRssi, int effRssi, int rawPkts, double gapSec, double idleSec, string note)
+        {
+            try
+            {
+                double cScore;
+                int cCount;
+                lock (_cusumLock)
+                {
+                    cScore = _cusumScore;
+                    cCount = _cusumWeakCount;
+                }
+                string state = IsLocked ? (IsManualPersistentLock ? "MANUAL_LOCK" : "LOCKED")
+                    : (_preDimShownAt != DateTime.MinValue ? "PREDIM" : "UNLOCKED");
+                string safeNote = string.IsNullOrEmpty(note) ? "" : note.Replace(",", ";").Replace("\r", " ").Replace("\n", " ");
+                string row = string.Format(CultureInfo.InvariantCulture,
+                    "{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4},{5:F1},{6:F1},{7:F1},{8},{9},{10}",
+                    DateTime.Now, ev, burstRssi, effRssi, rawPkts, gapSec, idleSec, cScore, cCount, state, safeNote);
+
+                string path = Path.Combine(BaseDir, "telemetry.csv");
+                lock (_telemetryLock)
+                {
+                    bool needHeader = !File.Exists(path);
+                    if (needHeader)
+                    {
+                        File.WriteAllText(path,
+                            "time,event,burst_rssi,eff_rssi,raw_pkts,gap_s,idle_s,cusum,weak_cnt,state,note" + Environment.NewLine,
+                            Encoding.UTF8);
+                    }
+                    File.AppendAllText(path, row + Environment.NewLine, Encoding.UTF8);
+                    FileInfo fi = new FileInfo(path);
+                    if (fi.Exists && fi.Length > 320 * 1024)
+                    {
+                        string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                        if (lines.Length > 2100)
+                        {
+                            List<string> keep = new List<string>();
+                            keep.Add(lines[0]);
+                            keep.AddRange(lines.Skip(lines.Length - 1800));
+                            File.WriteAllLines(path, keep.ToArray(), Encoding.UTF8);
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         public void ShowFromExternalSignal()
@@ -1456,6 +1901,18 @@ namespace NearVeil
             _mnuToggle.Click += (s, e) => ToggleMonitoring();
             menu.Items.Add(_mnuToggle);
 
+            ToolStripMenuItem mnuCamRoot = new ToolStripMenuItem(I18n.T("📷 摄像头本地人脸融合（离线）", "📷 Local Camera Face Fusion"));
+            _mnuCamOff = new ToolStripMenuItem(I18n.T("关闭（仅蓝牙 + 键鼠）", "Off (BLE + Input only)"));
+            _mnuCamOff.Click += (s, e) => SetCameraAssistMode("Off");
+            _mnuCamOnDemand = new ToolStripMenuItem(I18n.T("按需验证（推荐 · 平时不亮灯）", "On-Demand (Recommended · LED off at desk)"));
+            _mnuCamOnDemand.Click += (s, e) => SetCameraAssistMode("OnDemand");
+            _mnuCamContinuous = new ToolStripMenuItem(I18n.T("低频常驻（每 2.5s · 离开最快）", "Continuous (Every 2.5s · Fastest lock)"));
+            _mnuCamContinuous.Click += (s, e) => SetCameraAssistMode("Continuous");
+            mnuCamRoot.DropDownItems.Add(_mnuCamOff);
+            mnuCamRoot.DropDownItems.Add(_mnuCamOnDemand);
+            mnuCamRoot.DropDownItems.Add(_mnuCamContinuous);
+            menu.Items.Add(mnuCamRoot);
+
             menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem mnuWizard = new ToolStripMenuItem(I18n.T("运行配置向导...", "Run Setup Wizard..."));
@@ -1473,6 +1930,17 @@ namespace NearVeil
             UpdateTrayUi();
         }
 
+        public void SetCameraAssistMode(string mode)
+        {
+            if (mode != "OnDemand" && mode != "Continuous") mode = "Off";
+            Config.CameraAssistMode = mode;
+            _camConsecutiveNoFace = 0;
+            _lastCamNoFaceAt = DateTime.MinValue;
+            if (mode != "Continuous") _cameraVerifier.ReleasePersistentCamera();
+            SaveConfig();
+            Log(string.Format(I18n.T("📷 摄像头本地融合模式已切换为：{0}", "📷 Local camera fusion set to: {0}"), mode));
+        }
+
         public void ToggleMonitoring()
         {
             if (!Config.MonitoringEnabled && Config.Mode != "WiFiPing" && Config.TargetAddress == 0)
@@ -1481,6 +1949,7 @@ namespace NearVeil
                 return;
             }
             Config.MonitoringEnabled = !Config.MonitoringEnabled;
+            if (!Config.MonitoringEnabled) _cameraVerifier.ReleasePersistentCamera();
             ResetProbeState();
             SaveConfig();
             Log(Config.MonitoringEnabled
@@ -1522,6 +1991,9 @@ namespace NearVeil
 
             if (_mnuToggle != null)
                 _mnuToggle.Text = Config.MonitoringEnabled ? I18n.T("暂停自动守护", "Pause Auto-Guard") : I18n.T("开启自动守护", "Resume Auto-Guard");
+            if (_mnuCamOff != null) _mnuCamOff.Checked = (Config.CameraAssistMode != "OnDemand" && Config.CameraAssistMode != "Continuous");
+            if (_mnuCamOnDemand != null) _mnuCamOnDemand.Checked = (Config.CameraAssistMode == "OnDemand");
+            if (_mnuCamContinuous != null) _mnuCamContinuous.Checked = (Config.CameraAssistMode == "Continuous");
             if (_mnuStatus != null)
                 _mnuStatus.Text = IsLocked ? I18n.T("状态：🔒 已锁屏", "Status: 🔒 Veiled") : (Config.MonitoringEnabled ? I18n.T("状态：● 守护中", "Status: ● Guarding") : I18n.T("状态：⏸ 已暂停", "Status: ⏸ Paused"));
         }
@@ -1606,56 +2078,175 @@ namespace NearVeil
                                (Config.TargetBleAddress != 0 && addr == Config.TargetBleAddress);
             if (matchTarget && Config.Mode != "WiFiPing")
             {
-                int peak;
-                lock (_rssiSamples)
-                {
-                    _rssiSamples.Add(new RssiSample { Time = now, Rssi = rssi });
-                    // Shorter 2.5s window eliminates the old 6s sticky peak lag when walking away!
-                    DateTime cut = now.AddSeconds(-2.5);
-                    _rssiSamples.RemoveAll(s => s.Time < cut);
-                    var top = _rssiSamples.OrderByDescending(s => s.Rssi).Take(2).ToList();
-                    peak = (int)Math.Round(top.Average(s => s.Rssi));
-                }
-                EffectiveRssi = peak;
-                _lastRawRssi = rssi;
-                LastBlePacketTime = now;
+                // Always refresh liveness immediately so silent timer never drifts while bursts arrive
                 LastSeenTime = now;
                 _consecutiveMisses = 0;
                 _firstMissAt = DateTime.MinValue;
+                _silentGattFailCount = 0;
                 _silentCheckConfirmedGone = false;
 
-                // CUSUM sequential change-point update (fast 2-3s departure without single-spike false locks)
-                lock (_cusumLock)
+                // Fast-path immediate auto-unlock on strong return packet (< 0.5s, zero coalescer lag)
+                if (IsLocked && !IsManualPersistentLock && rssi >= Config.UnlockRssi)
                 {
-                    if (rssi < Config.LockRssi)
+                    EffectiveRssi = rssi;
+                    _lastRawRssi = rssi;
+                    LastBlePacketTime = now;
+                }
+
+                // 600ms Burst Coalescer: collapses Active-scan ScanResponse 1ms duplicates AND
+                // takes max RSSI across BLE channels 37/38/39 to reject destructive multipath nulls!
+                bool commitPrev = false;
+                DateTime prevStart = DateTime.MinValue;
+                int prevMax = -127;
+                int prevCount = 0;
+
+                lock (_burstLock)
+                {
+                    if (!_burstPending)
                     {
-                        if (_cusumWeakCount == 0) _cusumStartedAt = now;
-                        _cusumWeakCount++;
-                        double delta = Math.Min(12.0, (Config.LockRssi - rssi) + 3.0);
-                        _cusumScore += delta;
+                        _burstPending = true;
+                        _burstStart = now;
+                        _burstMaxRssi = rssi;
+                        _burstRawCount = 1;
                     }
-                    else if (rssi >= Config.UnlockRssi)
+                    else if ((now - _burstStart).TotalMilliseconds < 600.0)
+                    {
+                        if (rssi > _burstMaxRssi) _burstMaxRssi = rssi;
+                        _burstRawCount++;
+                    }
+                    else
+                    {
+                        commitPrev = true;
+                        prevStart = _burstStart;
+                        prevMax = _burstMaxRssi;
+                        prevCount = _burstRawCount;
+
+                        _burstStart = now;
+                        _burstMaxRssi = rssi;
+                        _burstRawCount = 1;
+                    }
+                }
+
+                if (commitPrev)
+                {
+                    CommitBurst(prevStart, prevMax, prevCount);
+                }
+            }
+        }
+
+        private void FlushPendingBurstIfReady(DateTime now)
+        {
+            bool shouldCommit = false;
+            DateTime bStart = DateTime.MinValue;
+            int bMax = -127;
+            int bCount = 0;
+
+            lock (_burstLock)
+            {
+                if (_burstPending && (now - _burstStart).TotalMilliseconds >= 600.0)
+                {
+                    shouldCommit = true;
+                    bStart = _burstStart;
+                    bMax = _burstMaxRssi;
+                    bCount = _burstRawCount;
+                    _burstPending = false;
+                    _burstRawCount = 0;
+                    _burstMaxRssi = -127;
+                }
+            }
+
+            if (shouldCommit)
+            {
+                CommitBurst(bStart, bMax, bCount);
+            }
+        }
+
+        private void CommitBurst(DateTime burstTime, int burstRssi, int rawPkts)
+        {
+            double gapSec = (_lastCommittedBurstAt == DateTime.MinValue)
+                ? 0.0
+                : Math.Max(0.0, (burstTime - _lastCommittedBurstAt).TotalSeconds);
+            _lastCommittedBurstAt = burstTime;
+
+            int peak;
+            lock (_rssiSamples)
+            {
+                _rssiSamples.Add(new RssiSample { Time = burstTime, Rssi = burstRssi });
+                DateTime cut = burstTime.AddSeconds(-4.5);
+                _rssiSamples.RemoveAll(s => s.Time < cut);
+                var top = _rssiSamples.OrderByDescending(s => s.Rssi).Take(2).ToList();
+                peak = (int)Math.Round(top.Average(s => s.Rssi));
+
+                _recentBurstHistory.Add(burstRssi);
+                if (_recentBurstHistory.Count > 6) _recentBurstHistory.RemoveAt(0);
+            }
+
+            EffectiveRssi = peak;
+            _lastRawRssi = burstRssi;
+            _lastBurstRssi = burstRssi;
+            LastBlePacketTime = burstTime;
+            LastSeenTime = burstTime;
+            _consecutiveMisses = 0;
+            _firstMissAt = DateTime.MinValue;
+            _silentGattFailCount = 0;
+            _silentCheckConfirmedGone = false;
+
+            if (burstRssi >= Config.LockRssi + 6) _unlockRecoveryStreak++;
+            else _unlockRecoveryStreak = 0;
+
+            if (burstRssi >= Config.LockRssi + 4) _deskStableStreak++;
+            else _deskStableStreak = 0;
+
+            // Burst-level CUSUM sequential change-point update (immune to 1ms ScanResponse doubling)
+            lock (_cusumLock)
+            {
+                if (burstRssi < Config.LockRssi)
+                {
+                    if (_cusumWeakCount == 0) _cusumStartedAt = burstTime;
+                    _cusumWeakCount++;
+                    _cusumLastWeakAt = burstTime;
+                    double delta = Math.Min(12.0, (Config.LockRssi - burstRssi) + 4.0);
+                    _cusumScore += delta;
+                }
+                else if (burstRssi >= Config.UnlockRssi)
+                {
+                    _cusumScore = 0;
+                    _cusumWeakCount = 0;
+                    _cusumStartedAt = DateTime.MinValue;
+                    _cusumLastWeakAt = DateTime.MinValue;
+                }
+                else if (burstRssi >= Config.LockRssi + 4)
+                {
+                    // Comfortably above lock floor: strong recovery decay
+                    _cusumScore = Math.Max(0, _cusumScore - 8.0);
+                    if (_deskStableStreak >= 2 || _cusumScore < 1.0)
                     {
                         _cusumScore = 0;
                         _cusumWeakCount = 0;
                         _cusumStartedAt = DateTime.MinValue;
-                    }
-                    else
-                    {
-                        // Hysteresis dead-zone between LockRssi and UnlockRssi: decay gently
-                        _cusumScore = Math.Max(0, _cusumScore - 3.5);
-                        if (_cusumScore < 1.0)
-                        {
-                            _cusumWeakCount = 0;
-                            _cusumStartedAt = DateTime.MinValue;
-                        }
+                        _cusumLastWeakAt = DateTime.MinValue;
                     }
                 }
-
-                if (LiveTargetRssiReceived != null)
+                else
                 {
-                    try { LiveTargetRssiReceived(rssi); } catch { }
+                    // Narrow borderline zone: gentle decay
+                    _cusumScore = Math.Max(0, _cusumScore - 4.0);
+                    if (_cusumScore < 1.0)
+                    {
+                        _cusumScore = 0;
+                        _cusumWeakCount = 0;
+                        _cusumStartedAt = DateTime.MinValue;
+                        _cusumLastWeakAt = DateTime.MinValue;
+                    }
                 }
+            }
+
+            double idleSec = NativeMethods.GetUserIdleSeconds();
+            LogTelemetry("BURST", burstRssi, peak, rawPkts, gapSec, idleSec, "");
+
+            if (LiveTargetRssiReceived != null)
+            {
+                try { LiveTargetRssiReceived(burstRssi); } catch { }
             }
         }
 
@@ -1687,6 +2278,7 @@ namespace NearVeil
             }
 
             DateTime now = DateTime.Now;
+            FlushPendingBurstIfReady(now);
 
             // Auto-link paired BLE address once if missing
             if (Config.Mode != "WiFiPing" && Config.TargetAddress != 0 && Config.TargetBleAddress == 0 && !_probeRunning)
@@ -1764,18 +2356,59 @@ namespace NearVeil
             double sinceBle = LastBlePacketTime == DateTime.MinValue
                 ? (now - _startedAt).TotalSeconds
                 : (now - LastBlePacketTime).TotalSeconds;
-            int silentLimit = Math.Max(20, Config.BleSilentTimeoutSeconds);
-            bool hasFreshBle = LastBlePacketTime != DateTime.MinValue && sinceBle <= 14;
+            int silentLimit = Math.Max(30, Config.BleSilentTimeoutSeconds);
+            bool hasFreshBle = LastBlePacketTime != DateTime.MinValue && sinceBle <= 20;
             int rssi = EffectiveRssi;
             double userIdleSec = NativeMethods.GetUserIdleSeconds();
 
             bool isNear = hasFreshBle && rssi < 0 && rssi >= Config.UnlockRssi;
+            bool isDeskHealthy = hasFreshBle && rssi < 0 && (rssi >= Config.UnlockRssi || (_deskStableStreak >= 2 && rssi >= Config.LockRssi + 4));
             bool isWeakSignal = hasFreshBle && rssi < 0 && rssi < Config.LockRssi;
             bool isSilent = !hasFreshBle;
 
             if (!IsLocked)
             {
                 _arriveStartedAt = DateTime.MinValue;
+
+                string camMode = Config.CameraAssistMode ?? "Off";
+                bool camContinuous = (camMode == "Continuous");
+                bool camOnDemand = (camMode == "OnDemand");
+                bool camFaceRecent = (camContinuous || camOnDemand) &&
+                    _lastCamFaceSeenAt != DateTime.MinValue && (now - _lastCamFaceSeenAt).TotalSeconds < 20.0;
+                bool camNoFaceRecent = (camContinuous || camOnDemand) &&
+                    _lastCamNoFaceAt != DateTime.MinValue && (now - _lastCamNoFaceAt).TotalSeconds < 8.0;
+
+                // Continuous local camera mode: check every 2.5s when user is idle >= 2.5s
+                if (camContinuous && userIdleSec >= 2.5 && !_camCheckInFlight && (now - _lastCamCheckAt).TotalSeconds >= 2.5)
+                {
+                    RunCameraPresenceCheckAsync(true);
+                }
+
+                // In Continuous mode, 3 consecutive empty-seat checks (~7s) + user idle >= 4.5s locks even if phone was left on desk!
+                // (Unlock still requires paired phone BLE near — never face-only unlock.)
+                if (camContinuous && now >= _manualUnlockCooldownUntil && _camConsecutiveNoFace >= 3 && userIdleSec >= 4.5 && camNoFaceRecent)
+                {
+                    ResetCusum();
+                    ClosePreDims();
+                    _camConsecutiveNoFace = 0;
+                    _cameraVerifier.ReleasePersistentCamera();
+                    LogTelemetry("LOCK_CAM_EMPTY", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "cam=continuous_3empty");
+                    Lock(string.Format(I18n.T("摄像头确认座位已空（连续无人 · 空闲={0:F0}s）", "Camera confirmed empty seat (idle={0:F0}s)"), userIdleSec), false);
+                    return;
+                }
+
+                // Expire stale single-burst CUSUM noise after 12s with no corroborating weak burst
+                lock (_cusumLock)
+                {
+                    if (_cusumWeakCount > 0 && _preDimShownAt == DateTime.MinValue &&
+                        _cusumLastWeakAt != DateTime.MinValue && (now - _cusumLastWeakAt).TotalSeconds >= 12.0)
+                    {
+                        _cusumScore = 0;
+                        _cusumWeakCount = 0;
+                        _cusumStartedAt = DateTime.MinValue;
+                        _cusumLastWeakAt = DateTime.MinValue;
+                    }
+                }
 
                 // Snapshot CUSUM state
                 double cScore;
@@ -1788,22 +2421,26 @@ namespace NearVeil
                     cStart = _cusumStartedAt;
                 }
 
-                // Trigger 1 (CUSUM Fast-Lock + 1.5s Pre-Dimming Veil): 2~3s lock when phone moves past calibrated boundary!
+                // Trigger 1 (Corroborated Multi-Burst CUSUM Fast-Lock + Safe Pre-Dim Veil)
                 if (Config.FastLockEnabled && now >= _manualUnlockCooldownUntil && (cCount >= 2 || _preDimShownAt != DateTime.MinValue))
                 {
-                    // If Pre-Dim is showing and user actively moves mouse/key AFTER Pre-Dim appeared, cancel smoothly
-                    if (_preDimShownAt != DateTime.MinValue && (now - _preDimShownAt).TotalSeconds >= 0.4 && userIdleSec < 0.35)
+                    // Active user cancels Pre-Dim immediately with generous 1.5s input window + 8s grace
+                    if (_preDimShownAt != DateTime.MinValue && (now - _preDimShownAt).TotalSeconds >= 0.3 && userIdleSec < 1.5)
                     {
                         ResetCusum();
                         ClosePreDims();
-                        _manualUnlockCooldownUntil = now.AddSeconds(6);
+                        _manualUnlockCooldownUntil = now.AddSeconds(8);
+                        LogTelemetry("PREDIM_CANCEL_ACTIVE", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "");
+                        Log(I18n.T("↩ 已取消预告锁屏（检测到键鼠操作）", "↩ Pre-veil cancelled (user active)"));
                         LastStateMessage = I18n.T("已取消预告锁屏（检测到键鼠操作）", "Pre-veil cancelled (user active)");
                         return;
                     }
 
-                    // If strong signal recovered, cancel Pre-Dim immediately
-                    if (isNear)
+                    // Healthy desk signal recovers and cancels Pre-Dim immediately
+                    if (isDeskHealthy || (_lastBurstRssi < 0 && _lastBurstRssi >= Config.LockRssi + 5 && sinceBle <= 4.0))
                     {
+                        if (_preDimShownAt != DateTime.MinValue)
+                            LogTelemetry("PREDIM_CANCEL_SIGNAL", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "");
                         ResetCusum();
                         ClosePreDims();
                         _awayStartedAt = DateTime.MinValue;
@@ -1812,26 +2449,71 @@ namespace NearVeil
                         return;
                     }
 
+                    // Active-User Guard: never show Pre-Dim or fast-lock while user is actively typing/mousing!
+                    if (userIdleSec < 3.0)
+                    {
+                        ClosePreDims();
+                        if ((now - _lastActiveGuardLogAt).TotalSeconds >= 30.0)
+                        {
+                            _lastActiveGuardLogAt = now;
+                            LogTelemetry("ACTIVE_USER_GUARD", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "");
+                        }
+                        LastStateMessage = string.Format(I18n.T("键鼠活跃防误锁 · {0} dBm", "Active input guard · {0} dBm"), rssi);
+                        return;
+                    }
+
+                    // Camera Face-Present Guard: if local camera confirmed human at desk within 20s, suppress false BLE lock!
+                    if (camFaceRecent)
+                    {
+                        ResetCusum();
+                        ClosePreDims();
+                        LastStateMessage = string.Format(I18n.T("摄像头确认人在座位 · 防误锁 ({0} dBm)", "Camera confirms presence · guard ({0} dBm)"), rssi);
+                        return;
+                    }
+
+                    // On-Demand Camera Verification: flash 1 quick local frame when BLE turns weak & user idle >= 3s
+                    if (camOnDemand && !_camCheckInFlight && (now - _lastCamCheckAt).TotalSeconds >= 8.0)
+                    {
+                        RunCameraPresenceCheckAsync(false);
+                    }
+
                     double cElapsed = cStart == DateTime.MinValue ? 0 : (now - cStart).TotalSeconds;
-                    bool hitPreDim = (cScore >= 16.0 && cCount >= 2 && cElapsed >= 0.6);
-                    bool hitFullLock = (cScore >= 36.0 && cCount >= 4 && cElapsed >= 2.0) ||
-                                       (_preDimShownAt != DateTime.MinValue && (now - _preDimShownAt).TotalSeconds >= 2.2);
+                    double preDimAge = _preDimShownAt == DateTime.MinValue ? 0 : (now - _preDimShownAt).TotalSeconds;
+
+                    // Pre-Dim requires >= 2 distinct deduplicated bursts spanning >= 1.2s AND user idle >= 3.0s
+                    bool hitPreDim = (cScore >= 16.0 && cCount >= 2 && cElapsed >= 1.2 && userIdleSec >= 3.0);
+
+                    // Full Lock NEVER blindly fires on 2.2s silence! Requires real corroboration:
+                    // (A) >= 3 distinct weak bursts over >= 2.8s with score >= 28, OR
+                    // (B) Pre-Dim >= 2.5s + confirmed 2-strike GATT unreachable, OR
+                    // (C) Pre-Dim >= 6.5s with ZERO recovery bursts AND user idle >= 6.5s, OR
+                    // (D) Camera corroboration: BLE weak (>= 2 bursts) + local camera just confirmed NO face!
+                    bool hitFullLock =
+                        (userIdleSec >= 3.5 && cScore >= 28.0 && cCount >= 3 && cElapsed >= 2.8) ||
+                        (userIdleSec >= 3.5 && preDimAge >= 2.5 && _silentCheckConfirmedGone) ||
+                        (userIdleSec >= 6.5 && preDimAge >= 6.5 && sinceBle >= 4.0) ||
+                        (userIdleSec >= 3.0 && cCount >= 2 && camNoFaceRecent);
 
                     if (hitFullLock)
                     {
-                        double totalSec = cStart == DateTime.MinValue ? 2.5 : Math.Max(1.0, (now - cStart).TotalSeconds);
+                        double totalSec = cStart == DateTime.MinValue ? 3.5 : Math.Max(1.0, (now - cStart).TotalSeconds);
                         int dispRssi = _lastRawRssi < 0 ? _lastRawRssi : rssi;
+                        string burstTag = GetRecentBurstsTag();
                         ResetCusum();
                         ClosePreDims();
-                        Lock(string.Format(I18n.T("手机移开快锁（{0} dBm < {1} dBm · {2:F1}s）",
-                            "Fast lock ({0} dBm < {1} dBm · {2:F1}s)"), dispRssi, Config.LockRssi, totalSec), false);
+                        LogTelemetry("LOCK_FAST", dispRssi, rssi, 0, sinceBle, userIdleSec, "bursts=" + burstTag);
+                        Lock(string.Format(I18n.T("手机移开快锁（{0} dBm < {1} dBm · {2:F1}s · 近包=[{3}] · 空闲={4:F0}s）",
+                            "Fast lock ({0} dBm < {1} dBm · {2:F1}s · bursts=[{3}] · idle={4:F0}s)"),
+                            dispRssi, Config.LockRssi, totalSec, burstTag, userIdleSec), false);
                         return;
                     }
 
                     if (hitPreDim)
                     {
                         int dispRssi = _lastRawRssi < 0 ? _lastRawRssi : rssi;
-                        string dimMsg = string.Format(I18n.T("⏳ 检测到手机移开（{0} dBm）· 即将锁屏...", "⏳ Phone moving away ({0} dBm) · Veiling..."), dispRssi);
+                        if (_preDimShownAt == DateTime.MinValue)
+                            LogTelemetry("PREDIM_SHOW", dispRssi, rssi, 0, sinceBle, userIdleSec, "bursts=" + GetRecentBurstsTag());
+                        string dimMsg = string.Format(I18n.T("⏳ 检测到手机移开（{0} dBm）· 动鼠标可取消...", "⏳ Phone moving away ({0} dBm) · Move mouse to cancel..."), dispRssi);
                         if (Config.PreDimEnabled) ShowOrUpdatePreDims(dimMsg);
                         LastStateMessage = string.Format(I18n.T("正在快锁（{0} dBm < {1} dBm）...", "Fast-locking ({0} dBm < {1} dBm)..."), dispRssi, Config.LockRssi);
                         return;
@@ -1845,6 +2527,13 @@ namespace NearVeil
                 // Fallback Trigger 1b (when FastLockEnabled is OFF): classic grace countdown
                 if (!Config.FastLockEnabled && isWeakSignal)
                 {
+                    if (userIdleSec < 4.0)
+                    {
+                        _awayStartedAt = DateTime.MinValue;
+                        _awayLoggedForCurrentEpisode = false;
+                        LastStateMessage = string.Format(I18n.T("键鼠活跃防误锁 · {0} dBm", "Active input guard · {0} dBm"), rssi);
+                        return;
+                    }
                     if (_awayStartedAt == DateTime.MinValue)
                     {
                         _awayStartedAt = now;
@@ -1861,7 +2550,10 @@ namespace NearVeil
 
                     if (awaySec >= Config.LeaveGraceSeconds && now >= _manualUnlockCooldownUntil)
                     {
-                        Lock(string.Format(I18n.T("离开工位（信号 {0} dBm < {1} dBm）", "Moved away ({0} dBm < {1} dBm)"), rssi, Config.LockRssi), false);
+                        string burstTag = GetRecentBurstsTag();
+                        LogTelemetry("LOCK_WEAK", rssi, rssi, 0, sinceBle, userIdleSec, "bursts=" + burstTag);
+                        Lock(string.Format(I18n.T("离开工位（信号 {0} dBm < {1} dBm · 近包=[{2}]）", "Moved away ({0} dBm < {1} dBm · bursts=[{2}])"),
+                            rssi, Config.LockRssi, burstTag), false);
                     }
                     return;
                 }
@@ -1869,13 +2561,14 @@ namespace NearVeil
                 // Trigger 2: BLE went silent (common when Xiaomi/Android phone screen locks right on your desk!)
                 if (isSilent)
                 {
-                    // Run 1 non-blocking GATT liveness check to tell "Bluetooth turned off / walked far" apart from "Xiaomi screen-off BLE sleep"
-                    if (!_silentCheckInFlight && (now - _lastSilentCheckAt).TotalSeconds >= 10)
+                    // Run non-blocking 9s GATT liveness check (retries faster after 1st miss to confirm true BT-off/far-away)
+                    int retryInterval = _silentGattFailCount > 0 ? 3 : 12;
+                    if (!_silentCheckInFlight && (now - _lastSilentCheckAt).TotalSeconds >= retryInterval)
                     {
                         CheckSilentPhoneLivenessAsync();
                     }
 
-                    // Case 2a: Confirmed truly unreachable (e.g. phone BT turned off or >15m away) -> lock promptly!
+                    // Case 2a: Confirmed unreachable by 2 consecutive 9s GATT probes (phone BT off or >10m away)
                     if (_silentCheckConfirmedGone)
                     {
                         if (_awayStartedAt == DateTime.MinValue)
@@ -1884,7 +2577,7 @@ namespace NearVeil
                             if (!_awayLoggedForCurrentEpisode)
                             {
                                 _awayLoggedForCurrentEpisode = true;
-                                Log(string.Format(I18n.T("⏳ 手机蓝牙不可达，{0}s 后自动锁屏...", "⏳ Phone unreachable, veiling in {0}s..."), Config.LeaveGraceSeconds));
+                                Log(string.Format(I18n.T("⏳ 手机蓝牙连续离线，{0}s 后自动锁屏...", "⏳ Phone confirmed unreachable, veiling in {0}s..."), Config.LeaveGraceSeconds));
                             }
                         }
                         double awaySec = (now - _awayStartedAt).TotalSeconds;
@@ -1892,26 +2585,54 @@ namespace NearVeil
                         LastStateMessage = string.Format(I18n.T("手机蓝牙离线，{0}s 后锁屏", "Phone offline, veil in {0}s"), remain);
                         if (awaySec >= Config.LeaveGraceSeconds && now >= _manualUnlockCooldownUntil)
                         {
-                            Lock(I18n.T("手机蓝牙离开/已关闭", "Phone out of Bluetooth range"), false);
+                            LogTelemetry("LOCK_OFFLINE", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "gatt_fails=" + _silentGattFailCount);
+                            Lock(string.Format(I18n.T("手机蓝牙离开/已关闭（静默 {0}s · GATT离线）", "Phone out of Bluetooth range ({0}s silent · GATT offline)"), (int)sinceBle), false);
                         }
                         return;
                     }
 
-                    // Case 2b: Phone is still reachable over radio (just Xiaomi/Android screen-off BLE sleep burst!)
-                    // Never false-lock while user is actively typing/mousing at the desk!
-                    if (userIdleSec < 20)
+                    // Case 2b: Phone is still reachable over radio (Xiaomi/Android screen-off BLE sleep!)
+                    if (camFaceRecent || (!camOnDemand && userIdleSec < 30) || (camOnDemand && userIdleSec < 12))
                     {
                         _awayStartedAt = DateTime.MinValue;
                         _awayLoggedForCurrentEpisode = false;
-                        LastStateMessage = I18n.T("手机息屏省电静默中 · 键鼠活跃保持解锁", "Phone BLE idle · Keyboard/mouse active");
+                        LastStateMessage = camFaceRecent
+                            ? I18n.T("手机息屏静默 · 摄像头确认人在座位", "Phone BLE idle · Camera confirms presence")
+                            : I18n.T("手机息屏省电静默中 · 键鼠活跃保持解锁", "Phone BLE idle · Keyboard/mouse active");
                         return;
                     }
 
-                    // User is also idle: tolerate silent bursts up to BleSilentTimeoutSeconds before locking
-                    if (sinceBle < silentLimit)
+                    // On-demand camera verification when BLE silent >= 25s and user idle >= 12s
+                    if (camOnDemand && sinceBle >= 25 && userIdleSec >= 12 && !_camCheckInFlight && (now - _lastCamCheckAt).TotalSeconds >= 12.0)
+                    {
+                        RunCameraPresenceCheckAsync(false);
+                    }
+                    if (camOnDemand && sinceBle >= 25 && userIdleSec >= 12 && camNoFaceRecent && now >= _manualUnlockCooldownUntil)
+                    {
+                        LogTelemetry("LOCK_SILENT_CAM", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "cam=ondemand_empty");
+                        Lock(string.Format(I18n.T("离开工位（蓝牙静默 {0}s + 摄像头确认无人）", "Away (BLE silent {0}s + camera empty)"), (int)sinceBle), false);
+                        return;
+                    }
+                    if (camOnDemand && userIdleSec < 30)
                     {
                         _awayStartedAt = DateTime.MinValue;
-                        LastStateMessage = string.Format(I18n.T("手机息屏静默 ({0}s / 容忍 {1}s)", "Phone BLE quiet ({0}s / {1}s tolerance)"), (int)sinceBle, silentLimit);
+                        LastStateMessage = I18n.T("手机息屏静默 · 正在按需校验在位状态...", "Phone BLE idle · Verifying presence...");
+                        return;
+                    }
+
+                    // If GATT just confirmed phone is STILL ALIVE AND last burst before silence was clearly on-desk,
+                    // extend silent tolerance so screen-off phones sitting next to the PC don't false-lock!
+                    bool gattAliveRecent = _lastGattAliveAt != DateTime.MinValue && (now - _lastGattAliveAt).TotalSeconds <= 30;
+                    bool lastWasOnDesk = _lastBurstRssi < 0 && _lastBurstRssi >= Config.LockRssi + 4;
+                    int effectiveSilentLimit = (gattAliveRecent && lastWasOnDesk)
+                        ? Math.Max(120, silentLimit * 2)
+                        : silentLimit;
+
+                    if (sinceBle < effectiveSilentLimit)
+                    {
+                        _awayStartedAt = DateTime.MinValue;
+                        LastStateMessage = string.Format(I18n.T("手机息屏静默 ({0}s / 容忍 {1}s{2})", "Phone BLE quiet ({0}s / {1}s{2})"),
+                            (int)sinceBle, effectiveSilentLimit, gattAliveRecent ? I18n.T(" · GATT在线", " · GATT OK") : "");
                         return;
                     }
 
@@ -1921,7 +2642,7 @@ namespace NearVeil
                         if (!_awayLoggedForCurrentEpisode)
                         {
                             _awayLoggedForCurrentEpisode = true;
-                            Log(string.Format(I18n.T("⏳ 持续 {0}s 无蓝牙信号且键鼠空闲，即将自动锁屏...", "⏳ No BLE signal for {0}s and PC idle, veiling soon..."), (int)sinceBle));
+                            Log(string.Format(I18n.T("⏳ 持续 {0}s 无蓝牙广播且键鼠空闲，即将自动锁屏...", "⏳ No BLE adv for {0}s and PC idle, veiling soon..."), (int)sinceBle));
                         }
                     }
                     double silentAway = (now - _awayStartedAt).TotalSeconds;
@@ -1929,7 +2650,8 @@ namespace NearVeil
                     LastStateMessage = string.Format(I18n.T("无信号且键鼠空闲，{0}s 后锁屏", "No BLE & idle, veil in {0}s"), remS);
                     if (silentAway >= 6 && now >= _manualUnlockCooldownUntil)
                     {
-                        Lock(string.Format(I18n.T("离开工位（静默 {0}s 且键鼠空闲）", "Away (BLE silent {0}s & idle)"), (int)sinceBle), false);
+                        LogTelemetry("LOCK_SILENT", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "gattAlive=" + gattAliveRecent);
+                        Lock(string.Format(I18n.T("离开工位（静默 {0}s 且键鼠空闲 {1:F0}s）", "Away (BLE silent {0}s & idle {1:F0}s)"), (int)sinceBle, userIdleSec), false);
                     }
                     return;
                 }
@@ -1950,14 +2672,22 @@ namespace NearVeil
                     LastStateMessage = string.Format(I18n.T("手动锁屏保护中（{0}s 后恢复自动靠近解锁）", "Manual veil hold ({0}s before auto-unlock)"), holdRem);
                     return;
                 }
-                if (isNear)
+
+                // Dual-Path Resilient Auto-Unlock:
+                // Path A: Strong desk signal (>= UnlockRssi) -> instant unlock (< 0.5s)
+                // Path B: 2 consecutive committed bursts comfortably above lock floor (>= LockRssi + 6) -> handles face-down/angled phone!
+                bool fallbackDeskNear = hasFreshBle && _unlockRecoveryStreak >= 2 && _lastBurstRssi < 0 && _lastBurstRssi >= Config.LockRssi + 6;
+                if (isNear || fallbackDeskNear)
                 {
                     if (_arriveStartedAt == DateTime.MinValue) _arriveStartedAt = now;
-                    // Fast unlock (< 0.6s) when returning right to the calibrated desk zone
-                    if ((now - _arriveStartedAt).TotalSeconds >= 0.4)
+                    double needHold = isNear ? 0.35 : 0.6;
+                    if ((now - _arriveStartedAt).TotalSeconds >= needHold)
                     {
+                        int dispRssi = isNear ? rssi : _lastBurstRssi;
                         ResetCusum();
-                        Unlock(string.Format(I18n.T("手机回到工位（{0} dBm）", "Phone returned to desk ({0} dBm)"), rssi), false);
+                        LogTelemetry("UNLOCK_AUTO", dispRssi, rssi, 0, sinceBle, userIdleSec, isNear ? "direct" : "fallback_2burst");
+                        Unlock(string.Format(I18n.T("手机回到工位（{0} dBm · 近包=[{1}]）", "Phone returned to desk ({0} dBm · bursts=[{1}])"),
+                            dispRssi, GetRecentBurstsTag()), false);
                     }
                 }
                 else
@@ -1969,19 +2699,72 @@ namespace NearVeil
             }
         }
 
+        private async void RunCameraPresenceCheckAsync(bool keepSessionOpen)
+        {
+            _camCheckInFlight = true;
+            _lastCamCheckAt = DateTime.Now;
+            try
+            {
+                CameraPresenceResult res = await _cameraVerifier.CheckOnceAsync(keepSessionOpen, 3500);
+                double idleSec = NativeMethods.GetUserIdleSeconds();
+                double sinceBle = LastBlePacketTime == DateTime.MinValue ? 0 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+                if (res.Status == CameraPresenceStatus.FacePresent)
+                {
+                    _lastCamFaceSeenAt = DateTime.Now;
+                    _camConsecutiveNoFace = 0;
+                    _lastCamNoFaceAt = DateTime.MinValue;
+                    LogTelemetry("CAM_FACE_KEEP", _lastRawRssi, EffectiveRssi, res.FaceCount, sinceBle, idleSec, res.ElapsedMs + "ms");
+                }
+                else if (res.Status == CameraPresenceStatus.NoFace)
+                {
+                    _lastCamNoFaceAt = DateTime.Now;
+                    _camConsecutiveNoFace++;
+                    LogTelemetry("CAM_NO_FACE", _lastRawRssi, EffectiveRssi, _camConsecutiveNoFace, sinceBle, idleSec, res.ElapsedMs + "ms");
+                }
+                else
+                {
+                    _camConsecutiveNoFace = 0;
+                    LogTelemetry("CAM_UNAVAIL", _lastRawRssi, EffectiveRssi, 0, sinceBle, idleSec, res.Detail + ":" + res.ElapsedMs + "ms");
+                }
+            }
+            catch { }
+            finally
+            {
+                _camCheckInFlight = false;
+            }
+        }
+
         private async void CheckSilentPhoneLivenessAsync()
         {
             _silentCheckInFlight = true;
             _lastSilentCheckAt = DateTime.Now;
             try
             {
+                // 9000ms timeout accounts for Xiaomi/Android deep-sleep BLE connection intervals (~4.5-7s)
                 var res = await BluetoothHelper.ProbePhoneOverTheAirAsync(
-                    Config.TargetAddress, Config.TargetBleAddress, Config.TargetName, 5000);
-                _silentCheckConfirmedGone = !res.Reachable;
+                    Config.TargetAddress, Config.TargetBleAddress, Config.TargetName, 9000);
+                double idleSec = NativeMethods.GetUserIdleSeconds();
+                double sinceBle = LastBlePacketTime == DateTime.MinValue ? 0 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+                if (res.Reachable)
+                {
+                    _silentGattFailCount = 0;
+                    _silentCheckConfirmedGone = false;
+                    _lastGattAliveAt = DateTime.Now;
+                    LogTelemetry("GATT_OK", _lastRawRssi, EffectiveRssi, 0, sinceBle, idleSec, res.Source + ":" + res.ElapsedMs + "ms");
+                }
+                else
+                {
+                    _silentGattFailCount++;
+                    // Require 2 consecutive failed GATT probes before declaring truly offline (eliminates single-timeout false locks)
+                    _silentCheckConfirmedGone = (_silentGattFailCount >= 2);
+                    LogTelemetry("GATT_FAIL", _lastRawRssi, EffectiveRssi, _silentGattFailCount, sinceBle, idleSec, res.Source + ":" + res.Detail + ":" + res.ElapsedMs + "ms");
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                _silentCheckConfirmedGone = true;
+                _silentGattFailCount++;
+                _silentCheckConfirmedGone = (_silentGattFailCount >= 2);
+                LogTelemetry("GATT_ERR", _lastRawRssi, EffectiveRssi, _silentGattFailCount, 0, NativeMethods.GetUserIdleSeconds(), ex.Message);
             }
             finally
             {
@@ -2155,12 +2938,12 @@ namespace NearVeil
                 return;
             }
 
-            // Click-through persistent lock: show a topmost clickable PIN dialog
+            // Click-through persistent lock: show a topmost clickable PIN dialog with focus & leak guard
             using (Form dlg = new Form())
             {
                 dlg.Text = I18n.T("解除手工持久锁", "Unlock NearVeil");
                 dlg.Icon = UiTheme.GetEmbeddedExeIcon();
-                dlg.Size = new Size(340, 175);
+                dlg.Size = new Size(360, 185);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterScreen;
                 dlg.TopMost = true;
@@ -2169,21 +2952,22 @@ namespace NearVeil
                 dlg.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
 
                 Label l = new Label();
-                l.Text = I18n.T("请输入本地解锁 PIN：", "Enter emergency PIN to unlock:");
+                l.Text = I18n.T("请输入本地解锁 PIN（已开启防后台泄密保护）：", "Enter emergency PIN (background leak protection ON):");
                 l.Location = new Point(16, 16);
                 l.AutoSize = true;
                 dlg.Controls.Add(l);
 
                 TextBox tb = new TextBox();
                 tb.PasswordChar = '●';
+                tb.ImeMode = ImeMode.Disable;
                 tb.Location = new Point(16, 44);
-                tb.Size = new Size(290, 26);
+                tb.Size = new Size(310, 26);
                 dlg.Controls.Add(tb);
 
                 Button btnOk = new Button();
                 btnOk.Text = I18n.T("解锁", "Unlock");
                 UiTheme.StylePrimaryButton(btnOk);
-                btnOk.Location = new Point(16, 84);
+                btnOk.Location = new Point(16, 88);
                 btnOk.Size = new Size(100, 32);
                 Action tryPin = () =>
                 {
@@ -2200,7 +2984,29 @@ namespace NearVeil
                 tb.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; tryPin(); } };
                 dlg.Controls.Add(btnOk);
 
-                if (dlg.ShowDialog() == DialogResult.OK)
+                dlg.Shown += (s, e) =>
+                {
+                    NativeMethods.ForceForegroundWindow(dlg.Handle);
+                    dlg.Activate();
+                    tb.Focus();
+                };
+
+                _activePinDialog = dlg;
+                _kbGuardForPinDialog = true;
+                InstallKeyboardGuard();
+                DialogResult dr;
+                try
+                {
+                    dr = dlg.ShowDialog();
+                }
+                finally
+                {
+                    _kbGuardForPinDialog = false;
+                    _activePinDialog = null;
+                    if (!IsLocked || IsRemoteClickThrough) UninstallKeyboardGuard();
+                }
+
+                if (dr == DialogResult.OK)
                 {
                     Unlock(I18n.T("PIN 手动解锁", "PIN manual unlock"), true);
                 }
@@ -2260,23 +3066,125 @@ namespace NearVeil
             _preDims.Clear();
         }
 
+        private void InstallKeyboardGuard()
+        {
+            if (_kbHookHandle != IntPtr.Zero) return;
+            try
+            {
+                _kbHookProc = OnLowLevelKeyboard;
+                IntPtr hMod = IntPtr.Zero;
+                try
+                {
+                    using (Process cur = Process.GetCurrentProcess())
+                    using (ProcessModule mod = cur.MainModule)
+                    {
+                        if (mod != null) hMod = NativeMethods.GetModuleHandle(mod.ModuleName);
+                    }
+                }
+                catch { }
+                _kbHookHandle = NativeMethods.SetWindowsHookEx(NativeMethods.WH_KEYBOARD_LL, _kbHookProc, hMod, 0);
+            }
+            catch { }
+        }
+
+        private void UninstallKeyboardGuard()
+        {
+            if (_kbHookHandle == IntPtr.Zero) return;
+            try { NativeMethods.UnhookWindowsHookEx(_kbHookHandle); } catch { }
+            _kbHookHandle = IntPtr.Zero;
+        }
+
+        private IntPtr OnLowLevelKeyboard(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                bool activeGuard = _kbGuardForPinDialog || (IsLocked && !IsRemoteClickThrough);
+                if (nCode >= 0 && activeGuard)
+                {
+                    int msg = wParam.ToInt32();
+                    // Only intercept key-DOWN; never block key-UP so modifier keys can never stick
+                    if (msg == NativeMethods.WM_KEYDOWN || msg == NativeMethods.WM_SYSKEYDOWN)
+                    {
+                        NativeMethods.KBDLLHOOKSTRUCT info = (NativeMethods.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(
+                            lParam, typeof(NativeMethods.KBDLLHOOKSTRUCT));
+
+                        // CRITICAL: Always allow injected keystrokes (LLKHF_INJECTED) so background AI/GUI automation keeps working!
+                        if ((info.flags & NativeMethods.LLKHF_INJECTED) == 0)
+                        {
+                            uint vk = info.vkCode;
+                            bool isModifier = (vk == 0x10 || vk == 0xA0 || vk == 0xA1 || // Shift
+                                               vk == 0x11 || vk == 0xA2 || vk == 0xA3 || // Ctrl
+                                               vk == 0x12 || vk == 0xA4 || vk == 0xA5);  // Alt
+                            bool isEmergencyCombo = (vk == (uint)Keys.U) &&
+                                ((NativeMethods.GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0) &&
+                                ((NativeMethods.GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0) &&
+                                ((NativeMethods.GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0);
+
+                            if (!isModifier && !isEmergencyCombo)
+                            {
+                                // If foreground window is NOT NearVeil (e.g. a hidden chat window behind the curtain!),
+                                // swallow physical keystrokes and pull focus back to our PIN box!
+                                if (!NativeMethods.IsForegroundOwnedByProcess(_currentPid))
+                                {
+                                    DateTime now = DateTime.Now;
+                                    if ((now - _lastRefocusPostAt).TotalMilliseconds >= 150)
+                                    {
+                                        _lastRefocusPostAt = now;
+                                        _uiContext.Post(_ => RefocusUnlockInput(), null);
+                                    }
+                                    return (IntPtr)1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return NativeMethods.CallNextHookEx(_kbHookHandle, nCode, wParam, lParam);
+        }
+
+        private void RefocusUnlockInput()
+        {
+            if (_kbGuardForPinDialog && _activePinDialog != null && !_activePinDialog.IsDisposed && _activePinDialog.Visible)
+            {
+                NativeMethods.ForceForegroundWindow(_activePinDialog.Handle);
+                _activePinDialog.Activate();
+                return;
+            }
+            if (IsLocked && !IsRemoteClickThrough)
+            {
+                foreach (LockCurtainForm f in _curtains) f.FocusPinBox();
+            }
+        }
+
         private void ShowCurtains()
         {
+            _cameraVerifier.ReleasePersistentCamera();
             ClosePreDims();
             CloseCurtains();
             AllowCurtainClose = false;
             Screen[] screens = Screen.AllScreens;
+            LockCurtainForm primaryForm = null;
             for (int i = 0; i < screens.Length; i++)
             {
                 bool isPrimary = screens[i].Primary || (i == 0 && !screens.Any(s => s.Primary));
                 LockCurtainForm form = new LockCurtainForm(screens[i], isPrimary, IsManualPersistentLock, IsRemoteClickThrough, this);
                 _curtains.Add(form);
-                form.Show();
+                if (isPrimary) primaryForm = form;
+                else form.Show();
             }
+            // Show primary curtain LAST so secondary monitors never steal focus from the PIN box
+            if (primaryForm != null)
+            {
+                primaryForm.Show();
+                if (!IsRemoteClickThrough) primaryForm.FocusPinBox();
+            }
+            if (!IsRemoteClickThrough) InstallKeyboardGuard();
         }
 
         private void CloseCurtains()
         {
+            UninstallKeyboardGuard();
             AllowCurtainClose = true;
             foreach (LockCurtainForm f in _curtains) { try { f.Close(); f.Dispose(); } catch { } }
             _curtains.Clear();
@@ -2316,6 +3224,8 @@ namespace NearVeil
         public void Dispose()
         {
             _disposed = true;
+            UninstallKeyboardGuard();
+            _cameraVerifier.Dispose();
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             if (_tickTimer != null) { _tickTimer.Stop(); _tickTimer.Dispose(); _tickTimer = null; }
             if (_watcher != null) { try { _watcher.Stop(); } catch { } _watcher = null; }
@@ -3010,7 +3920,7 @@ namespace NearVeil
             int nearTopCount = Math.Max(1, (int)Math.Ceiling(nearVals.Count * 0.25));
             int nearPeak = (int)Math.Round(nearVals.Take(nearTopCount).Average());
             int nearP10 = nearVals[Math.Min(nearVals.Count - 1, (int)Math.Floor(nearVals.Count * 0.90))];
-            int silentTimeout = Math.Max(30, Math.Min(65, (int)Math.Ceiling(maxGap) + 12));
+            int silentTimeout = Math.Max(45, Math.Min(90, (int)Math.Ceiling(maxGap) + 20));
 
             int unlockRssi, lockRssi, awayMean;
             string sepVerdict;
@@ -3020,31 +3930,33 @@ namespace NearVeil
                 awayMean = (int)Math.Round(awayVals.Average());
                 int gapDb = nearMean - awayMean;
 
-                if (gapDb >= 4)
+                if (gapDb >= 6)
                 {
-                    lockRssi = Math.Min(nearMean - 4, (int)Math.Round(0.42 * nearMean + 0.58 * awayMean));
-                    unlockRssi = Math.Max(lockRssi + 4, (int)Math.Round(0.76 * nearMean + 0.24 * awayMean));
+                    int rawUnlock = (int)Math.Round(0.70 * nearMean + 0.30 * awayMean);
+                    int rawLock = (int)Math.Round(0.38 * nearMean + 0.62 * awayMean);
+                    // Physics-safe guardrails: 2.4GHz stationary desk spread is ~10 dB; never set unreachable unlock or fragile lock
+                    unlockRssi = Math.Min(-56, Math.Min(nearMean - 5, rawUnlock));
+                    lockRssi = Math.Max(-92, Math.Min(-72, Math.Min(nearP10 - 6, Math.Min(unlockRssi - 10, rawLock))));
                 }
                 else
                 {
-                    // Overlap too small: fall back to safe hysteresis below nearMean and warn honestly
-                    unlockRssi = Math.Min(-45, nearPeak - 4);
-                    lockRssi = Math.Max(-92, Math.Min(unlockRssi - 7, nearP10 - 5));
+                    unlockRssi = Math.Min(-58, nearPeak - 6);
+                    lockRssi = Math.Max(-92, Math.Min(-72, Math.Min(unlockRssi - 12, nearP10 - 6)));
                 }
 
-                if (gapDb >= 8)
-                    sepVerdict = string.Format(I18n.T("✓ 两点信号区分度优秀（差值 {0} dB），支持约 1.5s 渐暗 + 2~3s 快锁！", "✓ Great separation ({0} dB) — ~1.5s pre-dim + 2-3s fast lock ready!"), gapDb);
-                else if (gapDb >= 5)
-                    sepVerdict = string.Format(I18n.T("✓ 区分度良好（差值 {0} dB），已启用 CUSUM 快锁。", "✓ Good separation ({0} dB) — CUSUM fast lock enabled."), gapDb);
+                if (gapDb >= 10)
+                    sepVerdict = string.Format(I18n.T("✓ 两点信号区分度优秀（差值 {0} dB），支持稳定防误锁 + 3~4s 快锁！", "✓ Great separation ({0} dB) — anti-false-lock + 3-4s fast lock ready!"), gapDb);
+                else if (gapDb >= 6)
+                    sepVerdict = string.Format(I18n.T("✓ 区分度良好（差值 {0} dB），已启用多包防误锁 + CUSUM 快锁。", "✓ Good separation ({0} dB) — multi-burst CUSUM fast lock enabled."), gapDb);
                 else
-                    sepVerdict = string.Format(I18n.T("⚠ 两点信号较近（仅差 {0} dB），建议把离开点再退远 30~50cm 重测以获得更稳快锁。", "⚠ Close overlap ({0} dB). Try stepping 30-50cm farther for Step 2."), gapDb);
+                    sepVerdict = string.Format(I18n.T("⚠ 两点信号较近（仅差 {0} dB），已启用安全抗抖阈值；建议离开点再退远 40~60cm 重测。", "⚠ Close overlap ({0} dB). Safe anti-jitter margins applied; try stepping 40-60cm farther for Step 2."), gapDb);
             }
             else
             {
-                awayMean = nearMean - 14;
-                unlockRssi = Math.Min(-45, nearPeak - 4);
-                lockRssi = Math.Max(-92, Math.Min(unlockRssi - 8, nearP10 - 6));
-                sepVerdict = I18n.T("已按单点稳态校准（提示：完成第 2 步离开点采样可大幅加快锁屏）。", "Single-point calibrated (complete Step 2 for faster 2-3s locking).");
+                awayMean = nearMean - 16;
+                unlockRssi = Math.Min(-58, nearPeak - 6);
+                lockRssi = Math.Max(-92, Math.Min(-72, Math.Min(unlockRssi - 12, nearP10 - 6)));
+                sepVerdict = I18n.T("已按单点抗抖安全阈值校准（完成第 2 步离开点采样可进一步提速）。", "Single-point anti-jitter calibrated (complete Step 2 for tuned fast lock).");
             }
 
             AppConfig c = _controller.Config;
@@ -3123,6 +4035,7 @@ namespace NearVeil
         private System.Windows.Forms.Panel _advPanel;
         private ComboBox _cmbPreset;
         private ComboBox _cmbMode;
+        private ComboBox _cmbCamAssist;
         private TextBox _txtPingHost;
         private NumericUpDown _numLeaveGrace;
         private NumericUpDown _numSilentTol;
@@ -3141,7 +4054,7 @@ namespace NearVeil
         private System.Windows.Forms.Timer _refreshTimer;
 
         private const int COMPACT_HEIGHT = 396;
-        private const int EXPANDED_HEIGHT = 780;
+        private const int EXPANDED_HEIGHT = 812;
 
         public MainForm(GuardController controller)
         {
@@ -3293,7 +4206,7 @@ namespace NearVeil
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            _advPanel = UiTheme.CreateCard(20, 342, 440, 386);
+            _advPanel = UiTheme.CreateCard(20, 342, 440, 418);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
@@ -3318,8 +4231,8 @@ namespace NearVeil
             _cmbPreset.Items.Add(I18n.PresetDisplay("Far"));
             _cmbPreset.SelectedIndexChanged += (s, e) =>
             {
-                if (_cmbPreset.SelectedIndex == 0) { _numUnlockRssi.Value = -62; _numLockRssi.Value = -71; }
-                else if (_cmbPreset.SelectedIndex == 1) { _numUnlockRssi.Value = -70; _numLockRssi.Value = -80; }
+                if (_cmbPreset.SelectedIndex == 0) { _numUnlockRssi.Value = -60; _numLockRssi.Value = -74; }
+                else if (_cmbPreset.SelectedIndex == 1) { _numUnlockRssi.Value = -68; _numLockRssi.Value = -82; }
                 UpdateAdvFieldStates();
             };
             p.Controls.Add(_cmbPreset);
@@ -3355,6 +4268,23 @@ namespace NearVeil
             _txtPingHost.Location = new Point(260, y);
             _txtPingHost.Size = new Size(164, 24);
             p.Controls.Add(_txtPingHost);
+
+            y += 32;
+
+            Label lblCam = new Label();
+            lblCam.Text = I18n.T("摄像头融合：", "Camera:");
+            lblCam.Location = new Point(14, y + 3);
+            lblCam.AutoSize = true;
+            p.Controls.Add(lblCam);
+
+            _cmbCamAssist = new ComboBox();
+            _cmbCamAssist.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbCamAssist.Location = new Point(92, y);
+            _cmbCamAssist.Size = new Size(332, 25);
+            _cmbCamAssist.Items.Add(I18n.T("关闭（仅蓝牙 + 键鼠）", "Off (BLE + Input only)"));
+            _cmbCamAssist.Items.Add(I18n.T("按需本地人脸验证（推荐 · 平时不亮灯）", "On-Demand Local Face Check (LED off at desk)"));
+            _cmbCamAssist.Items.Add(I18n.T("低频常驻本地检测（每 2.5s · 离开最快）", "Continuous Local Check (2.5s · Fastest lock)"));
+            p.Controls.Add(_cmbCamAssist);
 
             y += 32;
 
@@ -3486,6 +4416,10 @@ namespace NearVeil
             else if (c.Language == "en") _cmbLang.SelectedIndex = 2;
             else _cmbLang.SelectedIndex = 0;
 
+            if (c.CameraAssistMode == "OnDemand") _cmbCamAssist.SelectedIndex = 1;
+            else if (c.CameraAssistMode == "Continuous") _cmbCamAssist.SelectedIndex = 2;
+            else _cmbCamAssist.SelectedIndex = 0;
+
             _txtPingHost.Text = c.PingHost ?? "";
             _numLeaveGrace.Value = Clamp(c.LeaveGraceSeconds, 5, 180);
             _numSilentTol.Value = Clamp(c.BleSilentTimeoutSeconds, 15, 120);
@@ -3536,6 +4470,10 @@ namespace NearVeil
             if (_cmbLang.SelectedIndex == 1) c.Language = "zh";
             else if (_cmbLang.SelectedIndex == 2) c.Language = "en";
             else c.Language = "auto";
+
+            if (_cmbCamAssist.SelectedIndex == 1) c.CameraAssistMode = "OnDemand";
+            else if (_cmbCamAssist.SelectedIndex == 2) c.CameraAssistMode = "Continuous";
+            else c.CameraAssistMode = "Off";
 
             c.PingHost = _txtPingHost.Text.Trim();
             c.LeaveGraceSeconds = (int)_numLeaveGrace.Value;
