@@ -1543,6 +1543,7 @@ namespace NearVeil
         private ToolStripMenuItem _mnuCamContinuous;
         private readonly object _cusumLock = new object();
         private bool _awayLoggedForCurrentEpisode = false;
+        private DateTime _lastWatcherRestartAt = DateTime.MinValue;
         private int _consecutiveMisses = 0;
         private DateTime _firstMissAt = DateTime.MinValue;
         private bool _disposed = false;
@@ -1568,6 +1569,7 @@ namespace NearVeil
             StartBleWatcher();
 
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
             _tickTimer = new System.Windows.Forms.Timer();
             _tickTimer.Interval = 250;
@@ -2016,6 +2018,11 @@ namespace NearVeil
         {
             try
             {
+                if (_watcher != null)
+                {
+                    try { _watcher.Stop(); } catch { }
+                    _watcher = null;
+                }
                 _watcher = new BluetoothLEAdvertisementWatcher();
                 // Active scanning yields faster, steadier RSSI updates for 0.5-1.5m office desk control
                 _watcher.ScanningMode = BluetoothLEScanningMode.Active;
@@ -2028,6 +2035,39 @@ namespace NearVeil
                 _watcher.Start();
             }
             catch (Exception ex) { Log(I18n.T("BLE 扫描启动失败: ", "BLE watcher failed: ") + ex.Message); }
+        }
+
+        private void RestartBleWatcher(string reason)
+        {
+            DateTime now = DateTime.Now;
+            if ((now - _lastWatcherRestartAt).TotalSeconds < 45.0) return;
+            _lastWatcherRestartAt = now;
+            _uiContext.Post(_ =>
+            {
+                if (_disposed) return;
+                StartBleWatcher();
+                LogTelemetry("WATCHER_RESTART", _lastRawRssi, EffectiveRssi, 0, 0, NativeMethods.GetUserIdleSeconds(), reason);
+            }, null);
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume)
+            {
+                _uiContext.Post(_ =>
+                {
+                    if (_disposed) return;
+                    _startedAt = DateTime.Now;
+                    _silentGattFailCount = 0;
+                    _silentCheckConfirmedGone = false;
+                    _awayStartedAt = DateTime.MinValue;
+                    _awayLoggedForCurrentEpisode = false;
+                    ResetCusum();
+                    ClosePreDims();
+                    RestartBleWatcher("power_resume");
+                    Log(I18n.T("▶ 系统唤醒 · 已自动重置蓝牙扫描状态", "▶ System resumed · BLE scanner refreshed"));
+                }, null);
+            }
         }
 
         private void OnBleAdvertisementReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
@@ -2571,13 +2611,29 @@ namespace NearVeil
                     // Case 2a: Confirmed unreachable by 2 consecutive 9s GATT probes (phone BT off or >10m away)
                     if (_silentCheckConfirmedGone)
                     {
+                        // FIRST-PRINCIPLES GUARD: NEVER slam lock in an actively typing/mousing user's face!
+                        // Also respect manual PIN unlock cooldown and recent local camera face confirmation.
+                        if (userIdleSec < 8.0 || camFaceRecent || now < _manualUnlockCooldownUntil)
+                        {
+                            _awayStartedAt = DateTime.MinValue;
+                            _awayLoggedForCurrentEpisode = false;
+                            if ((now - _lastActiveGuardLogAt).TotalSeconds >= 30.0)
+                            {
+                                _lastActiveGuardLogAt = now;
+                                LogTelemetry("OFFLINE_ACTIVE_GUARD", _lastRawRssi, rssi, _silentGattFailCount, sinceBle, userIdleSec,
+                                    now < _manualUnlockCooldownUntil ? "manual_cooldown" : (camFaceRecent ? "cam_face" : "active_input"));
+                            }
+                            LastStateMessage = I18n.T("手机蓝牙暂静默/未响应 · 键鼠活跃防误锁", "Phone BLE quiet/unreachable · Active input guard");
+                            return;
+                        }
+
                         if (_awayStartedAt == DateTime.MinValue)
                         {
                             _awayStartedAt = now;
                             if (!_awayLoggedForCurrentEpisode)
                             {
                                 _awayLoggedForCurrentEpisode = true;
-                                Log(string.Format(I18n.T("⏳ 手机蓝牙连续离线，{0}s 后自动锁屏...", "⏳ Phone confirmed unreachable, veiling in {0}s..."), Config.LeaveGraceSeconds));
+                                Log(string.Format(I18n.T("⏳ 手机蓝牙连续离线且键鼠空闲，{0}s 后自动锁屏...", "⏳ Phone unreachable & PC idle, veiling in {0}s..."), Config.LeaveGraceSeconds));
                             }
                         }
                         double awaySec = (now - _awayStartedAt).TotalSeconds;
@@ -2586,7 +2642,7 @@ namespace NearVeil
                         if (awaySec >= Config.LeaveGraceSeconds && now >= _manualUnlockCooldownUntil)
                         {
                             LogTelemetry("LOCK_OFFLINE", _lastRawRssi, rssi, 0, sinceBle, userIdleSec, "gatt_fails=" + _silentGattFailCount);
-                            Lock(string.Format(I18n.T("手机蓝牙离开/已关闭（静默 {0}s · GATT离线）", "Phone out of Bluetooth range ({0}s silent · GATT offline)"), (int)sinceBle), false);
+                            Lock(string.Format(I18n.T("手机蓝牙离开/已关闭（静默 {0}s · 空闲 {1:F0}s · GATT离线）", "Phone out of Bluetooth range ({0}s silent · idle {1:F0}s · GATT offline)"), (int)sinceBle, userIdleSec), false);
                         }
                         return;
                     }
@@ -2693,6 +2749,7 @@ namespace NearVeil
                 else
                 {
                     _arriveStartedAt = DateTime.MinValue;
+                    if (!hasFreshBle && sinceBle >= 45.0) RestartBleWatcher("locked_silent");
                     string rPart = hasFreshBle ? string.Format(" ({0} dBm)", rssi) : "";
                     LastStateMessage = string.Format(I18n.T("已锁屏 · 等待手机靠近 ≥ {0} dBm{1}", "Veiled · Waiting for >= {0} dBm{1}"), Config.UnlockRssi, rPart);
                 }
@@ -2751,6 +2808,8 @@ namespace NearVeil
                     _silentCheckConfirmedGone = false;
                     _lastGattAliveAt = DateTime.Now;
                     LogTelemetry("GATT_OK", _lastRawRssi, EffectiveRssi, 0, sinceBle, idleSec, res.Source + ":" + res.ElapsedMs + "ms");
+                    // Phone is alive over GATT yet BLE watcher saw no packets for >= 45s -> refresh Windows BLE watcher
+                    if (sinceBle >= 45.0) RestartBleWatcher("gatt_ok_ble_stale");
                 }
                 else
                 {
@@ -2758,6 +2817,7 @@ namespace NearVeil
                     // Require 2 consecutive failed GATT probes before declaring truly offline (eliminates single-timeout false locks)
                     _silentCheckConfirmedGone = (_silentGattFailCount >= 2);
                     LogTelemetry("GATT_FAIL", _lastRawRssi, EffectiveRssi, _silentGattFailCount, sinceBle, idleSec, res.Source + ":" + res.Detail + ":" + res.ElapsedMs + "ms");
+                    if (_silentGattFailCount == 2) RestartBleWatcher("gatt_fail_2");
                 }
             }
             catch (Exception ex)
@@ -3024,7 +3084,15 @@ namespace NearVeil
             _arriveStartedAt = DateTime.MinValue;
             _awayLoggedForCurrentEpisode = false;
             _manualLockHoldUntil = DateTime.MinValue;
-            if (isManual) _manualUnlockCooldownUntil = DateTime.Now.AddSeconds(25);
+            _silentGattFailCount = 0;
+            _silentCheckConfirmedGone = false;
+            ResetCusum();
+            if (isManual)
+            {
+                _manualUnlockCooldownUntil = DateTime.Now.AddSeconds(60);
+                double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+                if (sinceBle >= 20.0) RestartBleWatcher("manual_unlock");
+            }
 
             int durSec = _lockedAt == DateTime.MinValue ? 0 : Math.Max(0, (int)(DateTime.Now - _lockedAt).TotalSeconds);
             Config.LastUnlockAt = DateTime.Now.ToString("HH:mm:ss");
@@ -3227,6 +3295,7 @@ namespace NearVeil
             UninstallKeyboardGuard();
             _cameraVerifier.Dispose();
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             if (_tickTimer != null) { _tickTimer.Stop(); _tickTimer.Dispose(); _tickTimer = null; }
             if (_watcher != null) { try { _watcher.Stop(); } catch { } _watcher = null; }
             ClosePreDims();
