@@ -38,6 +38,10 @@ namespace NearVeil
         public string PingHost { get; set; }
         public int LockRssi { get; set; }
         public int UnlockRssi { get; set; }
+        public int NearBaselineRssi { get; set; }
+        public int AwayBaselineRssi { get; set; }
+        public bool FastLockEnabled { get; set; }
+        public bool PreDimEnabled { get; set; }
         public int LeaveGraceSeconds { get; set; }
         public int BleSilentTimeoutSeconds { get; set; }
         public int ArriveConfirmSeconds { get; set; }
@@ -66,6 +70,10 @@ namespace NearVeil
             PingHost = "";
             LockRssi = -73;
             UnlockRssi = -63;
+            NearBaselineRssi = -50;
+            AwayBaselineRssi = -66;
+            FastLockEnabled = true;
+            PreDimEnabled = true;
             LeaveGraceSeconds = 10;
             BleSilentTimeoutSeconds = 30;
             ArriveConfirmSeconds = 1;
@@ -743,6 +751,71 @@ namespace NearVeil
         }
     }
 
+    public class PreDimForm : Form
+    {
+        private readonly bool _isPrimary;
+        private Label _lblBanner;
+
+        public PreDimForm(Screen screen, bool isPrimary)
+        {
+            _isPrimary = isPrimary;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = screen.Bounds;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Color.FromArgb(10, 14, 22);
+            Opacity = 0.46;
+            DoubleBuffered = true;
+
+            if (isPrimary)
+            {
+                _lblBanner = new Label();
+                _lblBanner.AutoSize = false;
+                _lblBanner.Size = new Size(460, 46);
+                _lblBanner.BackColor = Color.FromArgb(18, 24, 38);
+                _lblBanner.ForeColor = Color.FromArgb(241, 245, 249);
+                _lblBanner.Font = UiTheme.FontUi(11f, FontStyle.Bold);
+                _lblBanner.TextAlign = ContentAlignment.MiddleCenter;
+                _lblBanner.Text = I18n.T("⏳ 检测到手机移开 · 即将自动锁屏...", "⏳ Phone moving away · Veiling in a moment...");
+                Controls.Add(_lblBanner);
+                CenterBanner();
+                Resize += (s, e) => CenterBanner();
+            }
+
+            Load += (s, e) =>
+            {
+                try { NativeMethods.SetWindowDisplayAffinity(Handle, NativeMethods.WDA_EXCLUDEFROMCAPTURE); } catch { }
+                try
+                {
+                    int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT);
+                }
+                catch { }
+            };
+        }
+
+        private void CenterBanner()
+        {
+            if (_lblBanner != null)
+            {
+                _lblBanner.Location = new Point(
+                    Math.Max(0, (ClientSize.Width - _lblBanner.Width) / 2),
+                    Math.Max(40, (int)(ClientSize.Height * 0.14)));
+            }
+        }
+
+        public void UpdateMessage(string text)
+        {
+            if (_isPrimary && _lblBanner != null && !IsDisposed)
+            {
+                _lblBanner.Text = text;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
+
     public class LockCurtainForm : Form
     {
         private readonly bool _isPrimary;
@@ -1086,6 +1159,7 @@ namespace NearVeil
         private HotkeyWindow _hotkeyWindow;
         private System.Windows.Forms.Timer _tickTimer;
         private List<LockCurtainForm> _curtains = new List<LockCurtainForm>();
+        private List<PreDimForm> _preDims = new List<PreDimForm>();
         private MainForm _mainForm;
         private SetupWizardForm _wizardForm;
         private CalibrationForm _calibForm;
@@ -1102,6 +1176,12 @@ namespace NearVeil
         private DateTime _lockedAt = DateTime.MinValue;
         private DateTime _awayStartedAt = DateTime.MinValue;
         private DateTime _arriveStartedAt = DateTime.MinValue;
+        private DateTime _preDimShownAt = DateTime.MinValue;
+        private double _cusumScore = 0;
+        private int _cusumWeakCount = 0;
+        private DateTime _cusumStartedAt = DateTime.MinValue;
+        private int _lastRawRssi = 0;
+        private readonly object _cusumLock = new object();
         private bool _awayLoggedForCurrentEpisode = false;
         private int _consecutiveMisses = 0;
         private DateTime _firstMissAt = DateTime.MinValue;
@@ -1130,7 +1210,7 @@ namespace NearVeil
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             _tickTimer = new System.Windows.Forms.Timer();
-            _tickTimer.Interval = 1000;
+            _tickTimer.Interval = 250;
             _tickTimer.Tick += OnGuardTick;
             _tickTimer.Start();
 
@@ -1228,6 +1308,9 @@ namespace NearVeil
                         }
                         if (Config.ArriveConfirmSeconds < 1) Config.ArriveConfirmSeconds = 1;
                         if (Config.BleSilentTimeoutSeconds < 15) Config.BleSilentTimeoutSeconds = 30;
+                        // Ensure v1.3 fast-lock defaults on upgraded v1.2 configs
+                        if (Config.NearBaselineRssi == 0) Config.NearBaselineRssi = Config.UnlockRssi + 4;
+                        if (Config.AwayBaselineRssi == 0) Config.AwayBaselineRssi = Config.LockRssi - 4;
                         return;
                     }
                 }
@@ -1329,6 +1412,18 @@ namespace NearVeil
             _arriveStartedAt = DateTime.MinValue;
             _awayLoggedForCurrentEpisode = false;
             _nextProbeTime = DateTime.MinValue;
+            ResetCusum();
+            ClosePreDims();
+        }
+
+        private void ResetCusum()
+        {
+            lock (_cusumLock)
+            {
+                _cusumScore = 0;
+                _cusumWeakCount = 0;
+                _cusumStartedAt = DateTime.MinValue;
+            }
         }
 
         public void ShowFromExternalSignal()
@@ -1515,18 +1610,48 @@ namespace NearVeil
                 lock (_rssiSamples)
                 {
                     _rssiSamples.Add(new RssiSample { Time = now, Rssi = rssi });
-                    DateTime cut = now.AddSeconds(-6);
+                    // Shorter 2.5s window eliminates the old 6s sticky peak lag when walking away!
+                    DateTime cut = now.AddSeconds(-2.5);
                     _rssiSamples.RemoveAll(s => s.Time < cut);
-                    // Top-2 peak average filters out single-channel BLE multipath dips (e.g., ch37=-63 vs ch39=-74)
                     var top = _rssiSamples.OrderByDescending(s => s.Rssi).Take(2).ToList();
                     peak = (int)Math.Round(top.Average(s => s.Rssi));
                 }
                 EffectiveRssi = peak;
+                _lastRawRssi = rssi;
                 LastBlePacketTime = now;
                 LastSeenTime = now;
                 _consecutiveMisses = 0;
                 _firstMissAt = DateTime.MinValue;
                 _silentCheckConfirmedGone = false;
+
+                // CUSUM sequential change-point update (fast 2-3s departure without single-spike false locks)
+                lock (_cusumLock)
+                {
+                    if (rssi < Config.LockRssi)
+                    {
+                        if (_cusumWeakCount == 0) _cusumStartedAt = now;
+                        _cusumWeakCount++;
+                        double delta = Math.Min(12.0, (Config.LockRssi - rssi) + 3.0);
+                        _cusumScore += delta;
+                    }
+                    else if (rssi >= Config.UnlockRssi)
+                    {
+                        _cusumScore = 0;
+                        _cusumWeakCount = 0;
+                        _cusumStartedAt = DateTime.MinValue;
+                    }
+                    else
+                    {
+                        // Hysteresis dead-zone between LockRssi and UnlockRssi: decay gently
+                        _cusumScore = Math.Max(0, _cusumScore - 3.5);
+                        if (_cusumScore < 1.0)
+                        {
+                            _cusumWeakCount = 0;
+                            _cusumStartedAt = DateTime.MinValue;
+                        }
+                    }
+                }
+
                 if (LiveTargetRssiReceived != null)
                 {
                     try { LiveTargetRssiReceived(rssi); } catch { }
@@ -1652,8 +1777,73 @@ namespace NearVeil
             {
                 _arriveStartedAt = DateTime.MinValue;
 
-                // Trigger 1: Positive weak BLE signal -> phone physically moved away -> lock in LeaveGraceSeconds
-                if (isWeakSignal)
+                // Snapshot CUSUM state
+                double cScore;
+                int cCount;
+                DateTime cStart;
+                lock (_cusumLock)
+                {
+                    cScore = _cusumScore;
+                    cCount = _cusumWeakCount;
+                    cStart = _cusumStartedAt;
+                }
+
+                // Trigger 1 (CUSUM Fast-Lock + 1.5s Pre-Dimming Veil): 2~3s lock when phone moves past calibrated boundary!
+                if (Config.FastLockEnabled && now >= _manualUnlockCooldownUntil && (cCount >= 2 || _preDimShownAt != DateTime.MinValue))
+                {
+                    // If Pre-Dim is showing and user actively moves mouse/key AFTER Pre-Dim appeared, cancel smoothly
+                    if (_preDimShownAt != DateTime.MinValue && (now - _preDimShownAt).TotalSeconds >= 0.4 && userIdleSec < 0.35)
+                    {
+                        ResetCusum();
+                        ClosePreDims();
+                        _manualUnlockCooldownUntil = now.AddSeconds(6);
+                        LastStateMessage = I18n.T("已取消预告锁屏（检测到键鼠操作）", "Pre-veil cancelled (user active)");
+                        return;
+                    }
+
+                    // If strong signal recovered, cancel Pre-Dim immediately
+                    if (isNear)
+                    {
+                        ResetCusum();
+                        ClosePreDims();
+                        _awayStartedAt = DateTime.MinValue;
+                        _awayLoggedForCurrentEpisode = false;
+                        LastStateMessage = string.Format(I18n.T("手机在工位 · {0} dBm · {1}s 前", "Phone at desk · {0} dBm · {1}s ago"), rssi, (int)sinceBle);
+                        return;
+                    }
+
+                    double cElapsed = cStart == DateTime.MinValue ? 0 : (now - cStart).TotalSeconds;
+                    bool hitPreDim = (cScore >= 16.0 && cCount >= 2 && cElapsed >= 0.6);
+                    bool hitFullLock = (cScore >= 36.0 && cCount >= 4 && cElapsed >= 2.0) ||
+                                       (_preDimShownAt != DateTime.MinValue && (now - _preDimShownAt).TotalSeconds >= 2.2);
+
+                    if (hitFullLock)
+                    {
+                        double totalSec = cStart == DateTime.MinValue ? 2.5 : Math.Max(1.0, (now - cStart).TotalSeconds);
+                        int dispRssi = _lastRawRssi < 0 ? _lastRawRssi : rssi;
+                        ResetCusum();
+                        ClosePreDims();
+                        Lock(string.Format(I18n.T("手机移开快锁（{0} dBm < {1} dBm · {2:F1}s）",
+                            "Fast lock ({0} dBm < {1} dBm · {2:F1}s)"), dispRssi, Config.LockRssi, totalSec), false);
+                        return;
+                    }
+
+                    if (hitPreDim)
+                    {
+                        int dispRssi = _lastRawRssi < 0 ? _lastRawRssi : rssi;
+                        string dimMsg = string.Format(I18n.T("⏳ 检测到手机移开（{0} dBm）· 即将锁屏...", "⏳ Phone moving away ({0} dBm) · Veiling..."), dispRssi);
+                        if (Config.PreDimEnabled) ShowOrUpdatePreDims(dimMsg);
+                        LastStateMessage = string.Format(I18n.T("正在快锁（{0} dBm < {1} dBm）...", "Fast-locking ({0} dBm < {1} dBm)..."), dispRssi, Config.LockRssi);
+                        return;
+                    }
+                }
+                else
+                {
+                    ClosePreDims();
+                }
+
+                // Fallback Trigger 1b (when FastLockEnabled is OFF): classic grace countdown
+                if (!Config.FastLockEnabled && isWeakSignal)
                 {
                     if (_awayStartedAt == DateTime.MinValue)
                     {
@@ -1763,8 +1953,10 @@ namespace NearVeil
                 if (isNear)
                 {
                     if (_arriveStartedAt == DateTime.MinValue) _arriveStartedAt = now;
-                    if ((now - _arriveStartedAt).TotalSeconds >= Math.Max(1, Config.ArriveConfirmSeconds))
+                    // Fast unlock (< 0.6s) when returning right to the calibrated desk zone
+                    if ((now - _arriveStartedAt).TotalSeconds >= 0.4)
                     {
+                        ResetCusum();
                         Unlock(string.Format(I18n.T("手机回到工位（{0} dBm）", "Phone returned to desk ({0} dBm)"), rssi), false);
                     }
                 }
@@ -2039,8 +2231,38 @@ namespace NearVeil
             UpdateTrayUi();
         }
 
+        private void ShowOrUpdatePreDims(string message)
+        {
+            if (_preDims.Count == 0)
+            {
+                _preDimShownAt = DateTime.Now;
+                Screen[] screens = Screen.AllScreens;
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    bool isPrimary = screens[i].Primary || (i == 0 && !screens.Any(s => s.Primary));
+                    PreDimForm f = new PreDimForm(screens[i], isPrimary);
+                    f.UpdateMessage(message);
+                    _preDims.Add(f);
+                    f.Show();
+                }
+            }
+            else
+            {
+                foreach (PreDimForm f in _preDims) f.UpdateMessage(message);
+            }
+        }
+
+        private void ClosePreDims()
+        {
+            _preDimShownAt = DateTime.MinValue;
+            if (_preDims.Count == 0) return;
+            foreach (PreDimForm f in _preDims) { try { f.Close(); f.Dispose(); } catch { } }
+            _preDims.Clear();
+        }
+
         private void ShowCurtains()
         {
+            ClosePreDims();
             CloseCurtains();
             AllowCurtainClose = false;
             Screen[] screens = Screen.AllScreens;
@@ -2097,6 +2319,7 @@ namespace NearVeil
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             if (_tickTimer != null) { _tickTimer.Stop(); _tickTimer.Dispose(); _tickTimer = null; }
             if (_watcher != null) { try { _watcher.Stop(); } catch { } _watcher = null; }
+            ClosePreDims();
             CloseCurtains();
             if (_hotkeyWindow != null) { _hotkeyWindow.Dispose(); _hotkeyWindow = null; }
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
@@ -2465,28 +2688,36 @@ namespace NearVeil
     {
         private readonly GuardController _controller;
         private readonly Action _onCompleted;
-        private readonly List<RssiSample> _samples = new List<RssiSample>();
+        private readonly List<RssiSample> _nearSamples = new List<RssiSample>();
+        private readonly List<RssiSample> _awaySamples = new List<RssiSample>();
         private readonly object _sampleLock = new object();
 
+        private Label _lblStepBadge;
+        private Label _lblTitle;
+        private Label _lblGuide;
+        private Label _lblDurCap;
         private ComboBox _cmbDuration;
-        private Button _btnStart;
+        private Button _btnAction;
+        private Button _btnSkipAway;
         private Button _btnClose;
         private ProgressBar _progress;
         private Label _lblLive;
         private System.Windows.Forms.Timer _timer;
+
+        private int _phase = 1; // 1 = Near (Desk), 2 = Away (Leave boundary)
         private DateTime _startedAt;
         private DateTime _lastPacketAt;
-        private double _maxGapSec = 0;
-        private int _durationSec = 30;
+        private double _nearMaxGapSec = 0;
+        private int _durationSec = 20;
         private bool _running = false;
 
         public CalibrationForm(GuardController controller, Action onCompleted)
         {
             _controller = controller;
             _onCompleted = onCompleted;
-            Text = I18n.T("NearVeil · 校准解锁距离", "NearVeil · Calibrate Unlock Distance");
+            Text = I18n.T("NearVeil · 双点校准解锁与快锁距离", "NearVeil · Dual-Point Distance Calibration");
             Icon = UiTheme.GetEmbeddedExeIcon();
-            Size = new Size(494, 430);
+            Size = new Size(510, 466);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -2494,85 +2725,136 @@ namespace NearVeil
             Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
 
             BuildUi();
+            RenderPhase(1);
             FormClosing += OnCalibClosing;
         }
 
         private void BuildUi()
         {
-            Label lblTitle = new Label();
-            lblTitle.Text = I18n.T("校准解锁距离（防近距离误锁）", "Calibrate Unlock Distance");
-            lblTitle.Font = UiTheme.FontUi(13f, FontStyle.Bold);
-            lblTitle.ForeColor = UiTheme.TextPrimary;
-            lblTitle.Location = new Point(22, 16);
-            lblTitle.AutoSize = true;
-            Controls.Add(lblTitle);
+            _lblStepBadge = new Label();
+            _lblStepBadge.Font = UiTheme.FontUi(8.5f, FontStyle.Bold);
+            _lblStepBadge.ForeColor = UiTheme.AccentBlue;
+            _lblStepBadge.Location = new Point(22, 14);
+            _lblStepBadge.Size = new Size(450, 18);
+            Controls.Add(_lblStepBadge);
 
-            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 52, 438, 206);
+            _lblTitle = new Label();
+            _lblTitle.Font = UiTheme.FontUi(13f, FontStyle.Bold);
+            _lblTitle.ForeColor = UiTheme.TextPrimary;
+            _lblTitle.Location = new Point(22, 34);
+            _lblTitle.Size = new Size(454, 28);
+            Controls.Add(_lblTitle);
+
+            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 70, 454, 212);
             Controls.Add(card);
 
-            Label lblGuide = new Label();
-            lblGuide.Location = new Point(16, 14);
-            lblGuide.Size = new Size(406, 140);
-            lblGuide.ForeColor = UiTheme.TextSecondary;
-            lblGuide.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
-            lblGuide.Text = I18n.T(
-                "1. 手机摆放：请将手机放在平时工位上希望「保持解锁 / 靠近解锁」的真实位置（如键盘旁或桌边，建议顺手锁屏/息屏以贴近真实状态）。\n\n" +
-                "2. 保持静止：校准期间请勿移动手机位置，程序会同时测量信号波动与手机息屏静默间隔，消除贴近电脑时的误锁。\n\n" +
-                "3. 无需干等：点开始后，你可以自由切换电脑窗口去干别的事情，完成后自动保存并提示。",
-                "1. Placement: Place your phone at your normal desk position (next to keyboard/monitor; locking phone screen is recommended for realistic measurement).\n\n" +
-                "2. Keep phone still: Do not move the phone during calibration. NearVeil measures both signal variance and idle BLE sleep gaps.\n\n" +
-                "3. Multitask freely: You can switch to other windows and keep working while calibration runs in the background.");
-            card.Controls.Add(lblGuide);
+            _lblGuide = new Label();
+            _lblGuide.Location = new Point(16, 14);
+            _lblGuide.Size = new Size(422, 144);
+            _lblGuide.ForeColor = UiTheme.TextSecondary;
+            _lblGuide.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
+            card.Controls.Add(_lblGuide);
 
-            Label lblDur = new Label();
-            lblDur.Text = I18n.T("校准时长：", "Duration:");
-            lblDur.Location = new Point(16, 166);
-            lblDur.AutoSize = true;
-            card.Controls.Add(lblDur);
+            _lblDurCap = new Label();
+            _lblDurCap.Text = I18n.T("采样时长：", "Duration:");
+            _lblDurCap.Location = new Point(16, 170);
+            _lblDurCap.AutoSize = true;
+            card.Controls.Add(_lblDurCap);
 
             _cmbDuration = new ComboBox();
             _cmbDuration.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cmbDuration.Location = new Point(92, 162);
-            _cmbDuration.Size = new Size(220, 26);
-            _cmbDuration.Items.Add(I18n.T("30 秒（推荐，兼顾息屏静默）", "30s (Recommended)"));
-            _cmbDuration.Items.Add(I18n.T("45 秒（深度防误锁，适合小米）", "45s (Deep Anti-False-Lock)"));
-            _cmbDuration.Items.Add(I18n.T("60 秒（超长稳态采样）", "60s (Extended Sampling)"));
-            _cmbDuration.Items.Add(I18n.T("15 秒（快速采样）", "15s (Quick)"));
+            _cmbDuration.Location = new Point(92, 166);
+            _cmbDuration.Size = new Size(236, 26);
+            _cmbDuration.Items.Add(I18n.T("20 秒（推荐，兼顾息屏静默）", "20s (Recommended)"));
+            _cmbDuration.Items.Add(I18n.T("30 秒（深度防近距误锁）", "30s (Deep Anti-False-Lock)"));
+            _cmbDuration.Items.Add(I18n.T("45 秒（超长稳态采样）", "45s (Extended Sampling)"));
             _cmbDuration.SelectedIndex = 0;
             card.Controls.Add(_cmbDuration);
 
             _progress = new ProgressBar();
-            _progress.Location = new Point(20, 272);
-            _progress.Size = new Size(438, 18);
+            _progress.Location = new Point(20, 296);
+            _progress.Size = new Size(454, 18);
             _progress.Minimum = 0;
             _progress.Maximum = 100;
             Controls.Add(_progress);
 
             _lblLive = new Label();
-            _lblLive.Location = new Point(20, 298);
-            _lblLive.Size = new Size(438, 38);
+            _lblLive.Location = new Point(20, 322);
+            _lblLive.Size = new Size(454, 40);
             _lblLive.ForeColor = UiTheme.TextSecondary;
-            _lblLive.Text = I18n.T("放好手机后点击「开始后台校准」，校准期间不会触发锁屏。", "Place your phone and click Start. Auto-veil pauses during calibration.");
             Controls.Add(_lblLive);
 
-            _btnStart = new Button();
-            _btnStart.Text = I18n.T("开始后台校准", "Start Background Calibration");
-            UiTheme.StylePrimaryButton(_btnStart);
-            _btnStart.Location = new Point(20, 344);
-            _btnStart.Size = new Size(214, 34);
-            _btnStart.Click += (s, e) => StartCalibration();
-            Controls.Add(_btnStart);
+            _btnAction = new Button();
+            UiTheme.StylePrimaryButton(_btnAction);
+            _btnAction.Location = new Point(20, 372);
+            _btnAction.Size = new Size(206, 36);
+            _btnAction.Click += (s, e) => StartCurrentPhase();
+            Controls.Add(_btnAction);
+
+            _btnSkipAway = new Button();
+            _btnSkipAway.Text = I18n.T("跳过，仅用单点", "Skip (Single-Point)");
+            UiTheme.StyleSecondaryButton(_btnSkipAway);
+            _btnSkipAway.Location = new Point(236, 372);
+            _btnSkipAway.Size = new Size(134, 36);
+            _btnSkipAway.Visible = false;
+            _btnSkipAway.Click += (s, e) => FinalizeCalibration(false);
+            Controls.Add(_btnSkipAway);
 
             _btnClose = new Button();
             _btnClose.Text = I18n.T("关闭", "Close");
             UiTheme.StyleSecondaryButton(_btnClose);
-            _btnClose.Location = new Point(358, 344);
-            _btnClose.Size = new Size(100, 34);
+            _btnClose.Location = new Point(380, 372);
+            _btnClose.Size = new Size(94, 36);
             _btnClose.Click += (s, e) => Close();
             Controls.Add(_btnClose);
         }
 
-        private void StartCalibration()
+        private void RenderPhase(int phase)
+        {
+            _phase = phase;
+            _progress.Value = 0;
+            _btnAction.Enabled = true;
+
+            if (phase == 1)
+            {
+                _lblStepBadge.Text = I18n.T("步骤 1 / 2 · 测量「在位解锁位置」", "STEP 1 OF 2 · MEASURE DESK (UNLOCK) ZONE");
+                _lblTitle.Text = I18n.T("第一步：把手机放在平时工位位置", "Step 1: Place Phone at Your Desk");
+                _lblGuide.Text = I18n.T(
+                    "1. 手机摆放：请将手机放在平时坐工位时希望「保持解锁 / 靠近解锁」的真实位置（如键盘旁或桌边，建议息屏贴近真实状态）。\n\n" +
+                    "2. 保持静止：采样期间请勿移动手机，系统会测量桌面信号分布与手机息屏静默间隔。\n\n" +
+                    "3. 无需干等：点开始后，你可以自由切换电脑窗口去干别的事情，第一步结束会自动切到第二步。",
+                    "1. Placement: Put your phone where you normally keep it at your desk (next to keyboard/monitor; screen-off is fine).\n\n" +
+                    "2. Keep phone still: Do not move the phone while NearVeil measures your desk signal and idle BLE sleep gaps.\n\n" +
+                    "3. Multitask freely: Feel free to switch windows and keep working while Step 1 runs in the background.");
+                _lblDurCap.Visible = true;
+                _cmbDuration.Visible = true;
+                _cmbDuration.Enabled = true;
+                _btnSkipAway.Visible = false;
+                _btnAction.Text = I18n.T("开始第 1 步（在位采样）", "Start Step 1 (Desk)");
+                _lblLive.ForeColor = UiTheme.TextSecondary;
+                _lblLive.Text = I18n.T("放好手机后点击开始；校准期间不会自动锁屏。", "Place phone and click Start; auto-veil pauses during calibration.");
+            }
+            else
+            {
+                _lblStepBadge.Text = I18n.T("步骤 2 / 2 · 测量「离开即锁位置」（实现 2~3 秒快锁）", "STEP 2 OF 2 · MEASURE LEAVE (FAST-LOCK) BOUNDARY");
+                _lblTitle.Text = I18n.T("第二步：把手机移到希望立即关屏的位置", "Step 2: Move Phone to Your Leave Boundary");
+                _lblGuide.Text = I18n.T(
+                    "1. 移开手机：请将手机拿到你希望「立刻自动关屏」的边界位置（例如离开桌边 60~100cm，或起身退后一步）。\n\n" +
+                    "2. 保持 10 秒：点击下方开始后，在该离开位置保持静止 10 秒（无需切换任何手机设置）。\n\n" +
+                    "3. 自动算最优分界线：完成后将用 CUSUM 变点算法实现约 1.5 秒渐暗预告 + 2~3 秒快速全黑锁屏！",
+                    "1. Move phone away: Hold or place your phone at the exact distance where you want the screen to veil immediately (e.g., 60-100cm away or one step back).\n\n" +
+                    "2. Hold still for 10s: Click Start below and hold steady for 10 seconds.\n\n" +
+                    "3. Fast 2-3s lock: NearVeil computes the exact boundary between Desk & Away for ~1.5s pre-dim + ~3s lock!");
+                _lblDurCap.Visible = false;
+                _cmbDuration.Visible = false;
+                _btnSkipAway.Visible = true;
+                _btnAction.Text = I18n.T("开始第 2 步（离开采样 10s）", "Start Step 2 (Away 10s)");
+                _lblLive.ForeColor = UiTheme.AccentBlue;
+                _lblLive.Text = I18n.T("✓ 第 1 步已完成！移开手机到离开边界后，点击「开始第 2 步」。", "✓ Step 1 done! Move phone to your leave boundary and click Start Step 2.");
+            }
+        }
+
+        private void StartCurrentPhase()
         {
             if (_running) return;
             if (_controller.Config.TargetAddress == 0)
@@ -2581,30 +2863,42 @@ namespace NearVeil
                 return;
             }
 
-            int idx = _cmbDuration.SelectedIndex;
-            if (idx == 1) _durationSec = 45;
-            else if (idx == 2) _durationSec = 60;
-            else if (idx == 3) _durationSec = 15;
-            else _durationSec = 30;
+            if (_phase == 1)
+            {
+                int idx = _cmbDuration.SelectedIndex;
+                if (idx == 1) _durationSec = 30;
+                else if (idx == 2) _durationSec = 45;
+                else _durationSec = 20;
 
-            lock (_sampleLock) { _samples.Clear(); }
+                lock (_sampleLock)
+                {
+                    _nearSamples.Clear();
+                    _awaySamples.Clear();
+                }
+                _nearMaxGapSec = 0;
+            }
+            else
+            {
+                _durationSec = 10;
+                lock (_sampleLock) { _awaySamples.Clear(); }
+            }
+
             _startedAt = DateTime.Now;
             _lastPacketAt = _startedAt;
-            _maxGapSec = 0;
             _running = true;
             _controller.IsCalibrating = true;
             _controller.LiveTargetRssiReceived += OnLiveRssi;
 
-            _btnStart.Enabled = false;
+            _btnAction.Enabled = false;
+            _btnSkipAway.Enabled = false;
             _cmbDuration.Enabled = false;
             _progress.Value = 0;
 
             _timer = new System.Windows.Forms.Timer();
-            _timer.Interval = 500;
+            _timer.Interval = 300;
             _timer.Tick += OnCalibTick;
             _timer.Start();
-            _controller.Log(string.Format(I18n.T("▶ 开始后台校准解锁距离（{0}秒，期间请勿移动手机）",
-                "▶ Background distance calibration started ({0}s, keep phone still)"), _durationSec));
+            _controller.Log(string.Format(I18n.T("▶ 开始校准步骤 {0}/2（{1}秒）", "▶ Calibration step {0}/2 started ({1}s)"), _phase, _durationSec));
         }
 
         private void OnLiveRssi(int rssi)
@@ -2612,10 +2906,17 @@ namespace NearVeil
             DateTime now = DateTime.Now;
             lock (_sampleLock)
             {
-                double gap = (now - _lastPacketAt).TotalSeconds;
-                if (gap > _maxGapSec) _maxGapSec = gap;
+                if (_phase == 1)
+                {
+                    double gap = (now - _lastPacketAt).TotalSeconds;
+                    if (gap > _nearMaxGapSec) _nearMaxGapSec = gap;
+                    _nearSamples.Add(new RssiSample { Time = now, Rssi = rssi });
+                }
+                else
+                {
+                    _awaySamples.Add(new RssiSample { Time = now, Rssi = rssi });
+                }
                 _lastPacketAt = now;
-                _samples.Add(new RssiSample { Time = now, Rssi = rssi });
             }
         }
 
@@ -2626,112 +2927,176 @@ namespace NearVeil
             int pct = Math.Min(100, Math.Max(0, (int)Math.Round(elapsed * 100.0 / _durationSec)));
             _progress.Value = pct;
 
-            int count;
-            int minR = 0, maxR = 0;
-            double curGap;
+            int count, minR = 0, maxR = 0, avgR = 0;
             lock (_sampleLock)
             {
-                count = _samples.Count;
-                curGap = Math.Max(_maxGapSec, (now - _lastPacketAt).TotalSeconds);
+                var list = _phase == 1 ? _nearSamples : _awaySamples;
+                count = list.Count;
                 if (count > 0)
                 {
-                    minR = _samples.Min(s => s.Rssi);
-                    maxR = _samples.Max(s => s.Rssi);
+                    minR = list.Min(s => s.Rssi);
+                    maxR = list.Max(s => s.Rssi);
+                    avgR = (int)Math.Round(list.Average(s => s.Rssi));
                 }
             }
 
             int remain = Math.Max(0, _durationSec - (int)elapsed);
             if (count > 0)
             {
+                _lblLive.ForeColor = UiTheme.TextSecondary;
                 _lblLive.Text = string.Format(
-                    I18n.T("后台采样中（剩余 {0}s，可切换窗口工作）\n已采 {1} 个包 · 信号 {2}~{3} dBm · 最大静默 {4:F1}s",
-                           "Sampling in background ({0}s left — feel free to switch windows)\n{1} packets · {2} to {3} dBm · Max quiet gap {4:F1}s"),
-                    remain, count, maxR, minR, curGap);
+                    I18n.T("采样中（剩余 {0}s{1}）\n已采 {2} 包 · 均值 {3} dBm（区间 {4} ~ {5} dBm）",
+                           "Sampling ({0}s left{1})\n{2} packets · Mean {3} dBm ({4} to {5} dBm)"),
+                    remain,
+                    _phase == 1 ? I18n.T("，可切窗办公", ", multitask freely") : "",
+                    count, avgR, maxR, minR);
             }
             else
             {
                 _lblLive.Text = string.Format(
-                    I18n.T("后台采样中（剩余 {0}s，可切换窗口工作）\n等待手机 BLE 广播包...（请确认手机蓝牙开启且未移动）",
-                           "Sampling in background ({0}s left — feel free to switch windows)\nWaiting for phone BLE packets..."),
+                    I18n.T("采样中（剩余 {0}s）· 等待手机 BLE 广播包...", "Sampling ({0}s left) · Waiting for phone BLE packets..."),
                     remain);
             }
 
             if (elapsed >= _durationSec)
             {
-                FinishCalibration();
+                StopSamplingOnly();
+                if (_phase == 1)
+                {
+                    int nearCount;
+                    lock (_sampleLock) { nearCount = _nearSamples.Count; }
+                    if (nearCount == 0)
+                    {
+                        _controller.IsCalibrating = false;
+                        _lblLive.ForeColor = UiTheme.StatusAmber;
+                        _lblLive.Text = I18n.T("⚠ 未收到 BLE 广播包，请确认手机蓝牙已开启并重试。", "⚠ No BLE packets received. Check phone Bluetooth and retry.");
+                        _btnAction.Enabled = true;
+                        _cmbDuration.Enabled = true;
+                        return;
+                    }
+                    RenderPhase(2);
+                    _btnSkipAway.Enabled = true;
+                    Activate();
+                }
+                else
+                {
+                    FinalizeCalibration(true);
+                }
             }
         }
 
-        private void FinishCalibration()
+        private void FinalizeCalibration(bool useAwaySamples)
         {
             StopInternal();
 
-            List<int> vals;
+            List<int> nearVals, awayVals;
             double maxGap;
             lock (_sampleLock)
             {
-                vals = _samples.Select(s => s.Rssi).OrderByDescending(x => x).ToList();
-                maxGap = Math.Max(_maxGapSec, (DateTime.Now - _lastPacketAt).TotalSeconds);
+                nearVals = _nearSamples.Select(s => s.Rssi).OrderByDescending(x => x).ToList();
+                awayVals = _awaySamples.Select(s => s.Rssi).OrderByDescending(x => x).ToList();
+                maxGap = _nearMaxGapSec;
             }
 
-            if (vals.Count == 0)
+            if (nearVals.Count == 0)
             {
                 _lblLive.ForeColor = UiTheme.StatusAmber;
-                _lblLive.Text = I18n.T("⚠ 校准期间未收到 BLE 广播。若手机息屏后完全停止广播，建议切到「远距兼容」档位。",
-                    "⚠ No BLE packets received. Consider switching to 'Far Range' mode if phone stops advertising while locked.");
-                _btnStart.Enabled = true;
-                _cmbDuration.Enabled = true;
+                _lblLive.Text = I18n.T("⚠ 缺少在位采样数据，请重新开始。", "⚠ Missing desk samples; please restart.");
+                RenderPhase(1);
                 return;
             }
 
-            int topCount = Math.Max(1, (int)Math.Ceiling(vals.Count * 0.25));
-            int peak = (int)Math.Round(vals.Take(topCount).Average());
-            int p10Idx = Math.Min(vals.Count - 1, (int)Math.Floor(vals.Count * 0.90));
-            int p10 = vals[p10Idx];
-
-            int unlockRssi = Math.Min(-45, peak - 4);
-            int lockRssi = Math.Max(-92, Math.Min(unlockRssi - 8, p10 - 6));
+            int nearMean = (int)Math.Round(nearVals.Average());
+            int nearTopCount = Math.Max(1, (int)Math.Ceiling(nearVals.Count * 0.25));
+            int nearPeak = (int)Math.Round(nearVals.Take(nearTopCount).Average());
+            int nearP10 = nearVals[Math.Min(nearVals.Count - 1, (int)Math.Floor(nearVals.Count * 0.90))];
             int silentTimeout = Math.Max(30, Math.Min(65, (int)Math.Ceiling(maxGap) + 12));
+
+            int unlockRssi, lockRssi, awayMean;
+            string sepVerdict;
+
+            if (useAwaySamples && awayVals.Count >= 2)
+            {
+                awayMean = (int)Math.Round(awayVals.Average());
+                int gapDb = nearMean - awayMean;
+
+                if (gapDb >= 4)
+                {
+                    lockRssi = Math.Min(nearMean - 4, (int)Math.Round(0.42 * nearMean + 0.58 * awayMean));
+                    unlockRssi = Math.Max(lockRssi + 4, (int)Math.Round(0.76 * nearMean + 0.24 * awayMean));
+                }
+                else
+                {
+                    // Overlap too small: fall back to safe hysteresis below nearMean and warn honestly
+                    unlockRssi = Math.Min(-45, nearPeak - 4);
+                    lockRssi = Math.Max(-92, Math.Min(unlockRssi - 7, nearP10 - 5));
+                }
+
+                if (gapDb >= 8)
+                    sepVerdict = string.Format(I18n.T("✓ 两点信号区分度优秀（差值 {0} dB），支持约 1.5s 渐暗 + 2~3s 快锁！", "✓ Great separation ({0} dB) — ~1.5s pre-dim + 2-3s fast lock ready!"), gapDb);
+                else if (gapDb >= 5)
+                    sepVerdict = string.Format(I18n.T("✓ 区分度良好（差值 {0} dB），已启用 CUSUM 快锁。", "✓ Good separation ({0} dB) — CUSUM fast lock enabled."), gapDb);
+                else
+                    sepVerdict = string.Format(I18n.T("⚠ 两点信号较近（仅差 {0} dB），建议把离开点再退远 30~50cm 重测以获得更稳快锁。", "⚠ Close overlap ({0} dB). Try stepping 30-50cm farther for Step 2."), gapDb);
+            }
+            else
+            {
+                awayMean = nearMean - 14;
+                unlockRssi = Math.Min(-45, nearPeak - 4);
+                lockRssi = Math.Max(-92, Math.Min(unlockRssi - 8, nearP10 - 6));
+                sepVerdict = I18n.T("已按单点稳态校准（提示：完成第 2 步离开点采样可大幅加快锁屏）。", "Single-point calibrated (complete Step 2 for faster 2-3s locking).");
+            }
 
             AppConfig c = _controller.Config;
             c.DistancePreset = "Desk";
+            c.NearBaselineRssi = nearMean;
+            c.AwayBaselineRssi = awayMean;
             c.UnlockRssi = unlockRssi;
             c.LockRssi = lockRssi;
             c.BleSilentTimeoutSeconds = silentTimeout;
+            c.FastLockEnabled = true;
+            c.PreDimEnabled = true;
+            _controller.ResetProbeState();
             _controller.SaveConfig();
 
             string summary = string.Format(
-                I18n.T("✓ 解锁距离校准完成（采样 {0} 次，{1}s）\n" +
-                       "• 实测信号区间：{2} ~ {3} dBm（最大息屏静默 {4:F1}s）\n" +
-                       "• 自动解锁阈值：≥ {5} dBm\n" +
-                       "• 自动锁屏阈值：< {6} dBm\n" +
-                       "• 息屏静默容忍：{7} 秒（防近距离误锁）",
-                       "✓ Calibration complete ({0} packets in {1}s)\n" +
-                       "• Measured range: {2} to {3} dBm (max idle gap {4:F1}s)\n" +
-                       "• Auto-unlock: >= {5} dBm\n" +
-                       "• Auto-veil: < {6} dBm\n" +
-                       "• Idle silence tolerance: {7}s"),
-                vals.Count, _durationSec, vals[0], vals[vals.Count - 1], maxGap, unlockRssi, lockRssi, silentTimeout);
+                I18n.T("校准完成并已生效！\n\n" +
+                       "• 在位点均值：{0} dBm（{1} 包）\n" +
+                       "• 离开点均值：{2} dBm（{3} 包）\n" +
+                       "• 自动解锁阈值：≥ {4} dBm\n" +
+                       "• 快速锁屏阈值：< {5} dBm（约 1.5s 渐暗预告 → 2~3s 全黑）\n" +
+                       "• 息屏静默容忍：{6} 秒\n\n{7}",
+                       "Dual-Point Calibration Applied!\n\n" +
+                       "• Desk mean: {0} dBm ({1} pkts)\n" +
+                       "• Away mean: {2} dBm ({3} pkts)\n" +
+                       "• Auto-unlock: >= {4} dBm\n" +
+                       "• Fast-lock: < {5} dBm (~1.5s pre-dim → 2-3s full veil)\n" +
+                       "• Idle silence tolerance: {6}s\n\n{7}"),
+                nearMean, nearVals.Count, awayMean, awayVals.Count, unlockRssi, lockRssi, silentTimeout, sepVerdict);
 
-            _controller.Log(string.Format(I18n.T("✓ 校准完成 · 解锁≥{0} / 锁屏<{1} dBm · 息屏静默容忍={2}s (采样{3}包)",
-                "✓ Calibrated · unlock>={0} / lock<{1} dBm · silent={2}s ({3} pkts)"),
-                unlockRssi, lockRssi, silentTimeout, vals.Count));
+            _controller.Log(string.Format(I18n.T("✓ 双点校准完成 · 在位={0} / 离开={1} → 解锁≥{2} / 快锁<{3} dBm",
+                "✓ Dual calibrated · desk={0} / away={1} → unlock>={2} / fast-lock<{3} dBm"),
+                nearMean, awayMean, unlockRssi, lockRssi));
 
             _lblLive.ForeColor = UiTheme.StatusGreen;
-            _lblLive.Text = I18n.T("✓ 校准完成并已自动应用！", "✓ Calibration saved and applied!");
-            _btnStart.Enabled = true;
-            _cmbDuration.Enabled = true;
+            _lblLive.Text = I18n.T("✓ 双点校准完成并已自动应用！", "✓ Dual-point calibration saved and applied!");
             if (_onCompleted != null) { try { _onCompleted(); } catch { } }
             MessageBox.Show(this, summary, "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
         }
 
-        private void StopInternal()
+        private void StopSamplingOnly()
         {
             if (!_running) return;
             _running = false;
             _controller.LiveTargetRssiReceived -= OnLiveRssi;
-            _controller.IsCalibrating = false;
             if (_timer != null) { _timer.Stop(); _timer.Dispose(); _timer = null; }
+        }
+
+        private void StopInternal()
+        {
+            StopSamplingOnly();
+            _controller.IsCalibrating = false;
         }
 
         private void OnCalibClosing(object sender, FormClosingEventArgs e)

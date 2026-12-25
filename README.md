@@ -81,10 +81,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## How Detection, Calibration & Manual Remote Lock Work
+## How Detection, Dual-Point Calibration & Manual Remote Lock Work
 
-1. **Desk Close Mode (~0.5–1.5 m, Default — Recommended for Offices):** Uses active BLE RSSI scanning with a **6-second top-2 peak filter**, active keyboard/mouse protection (`GetLastInputInfo`), and smart `BLE-GATT Uncached` liveness verification so screen-locked phones (like Xiaomi/Android idle BLE bursts) **never false-lock while sitting on your desk**.
-2. **Non-Blocking Background Calibration (`Calibrate Distance`):** Guided 30s/45s/60s calibration that lets you keep switching windows and working normally while measuring both your phone's real stationary RSSI variance and its screen-off BLE silence gap.
+1. **CUSUM 2–3s Fast Lock + 1.5s Pre-Dimming Veil (Default):** Replaces slow windowed delays with a sequential **CUSUM change-point detector** running on active BLE packets (~250ms tick). Single-packet multipath spikes are ignored, while genuinely walking away dims the screen to a 46% translucent preview in **~1.5s** (instantly cancellable by moving mouse/key or returning) and snaps to full 96% opaque veil in **~2.5–3s**. Returning unlocks in **<1s**.
+2. **2-Step Dual-Point Background Calibration (`Calibrate Distance`):** Step 1 samples your **Desk (Unlock) Zone** (20–45s, switch windows freely while it runs) to measure stationary RSSI variance and screen-off BLE silence gaps; Step 2 samples your **Leave (Fast-Lock) Boundary** (10s) to compute the exact optimal separation threshold and report signal separability (dB).
 3. **Manual Persistent Lock (After-Work + Remote Desktop Passthrough):** Click **Manual Lock** (or `Ctrl+Alt+Shift+L`) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to anyone standing by your monitor — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly!
 4. **Room (~1.5–3.5 m), Far Range, & LAN Wi-Fi Ping Modes:** Switchable anytime in collapsed Advanced Settings.
 
