@@ -34,6 +34,7 @@ namespace NearVeil
         public int ConfigVersion { get; set; }
         public bool SetupCompleted { get; set; }
         public bool MonitoringEnabled { get; set; }
+        public bool AutoLockOnLeave { get; set; }
         public string Language { get; set; } // "auto", "zh", "en"
         public string Mode { get; set; } // "Hybrid", "BLE", "WiFiPing"
         public string DistancePreset { get; set; } // "Desk", "Room", "Far"
@@ -67,7 +68,8 @@ namespace NearVeil
         {
             ConfigVersion = 0;
             SetupCompleted = false;
-            MonitoringEnabled = false;
+            MonitoringEnabled = true;
+            AutoLockOnLeave = false;
             Language = "auto";
             Mode = "Hybrid";
             DistancePreset = "Desk";
@@ -174,6 +176,7 @@ namespace NearVeil
         public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
         public const uint MOD_SHIFT = 0x0004;
+        public const uint MOD_WIN = 0x0008;
         public const uint MOD_NOREPEAT = 0x4000;
 
         public const uint ES_SYSTEM_REQUIRED = 0x00000001;
@@ -1105,9 +1108,11 @@ namespace NearVeil
         private System.Windows.Forms.Panel _pinWrap;
         private TextBox _txtPin;
         private Button _btnUnlock;
+        private Button _btnCancelInline;
         private Label _lblError;
         private System.Windows.Forms.Timer _uiTimer;
         private System.Windows.Forms.Panel _card;
+        private bool _inlinePinActive;
 
         public LockCurtainForm(Screen screen, bool isPrimary, bool persistentManual, bool remoteClickThrough, GuardController controller)
         {
@@ -1115,6 +1120,7 @@ namespace NearVeil
             _persistentManual = persistentManual;
             _remoteClickThrough = remoteClickThrough;
             _controller = controller;
+            _inlinePinActive = !_remoteClickThrough;
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -1135,10 +1141,18 @@ namespace NearVeil
             _uiTimer.Start();
 
             Resize += (s, e) => CenterCard();
-            MouseDown += (s, e) => { if (_isPrimary && !_remoteClickThrough) FocusPinBox(); };
+            MouseDown += (s, e) => { if (_isPrimary && _inlinePinActive) FocusPinBox(); };
+            KeyDown += (s, e) =>
+            {
+                if (_isPrimary && _remoteClickThrough && _inlinePinActive && e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    ExitInlinePinMode();
+                }
+            };
             KeyPress += (s, e) =>
             {
-                if (_isPrimary && !_remoteClickThrough && _txtPin != null && !_txtPin.Focused && !char.IsControl(e.KeyChar))
+                if (_isPrimary && _inlinePinActive && _txtPin != null && !_txtPin.Focused && !char.IsControl(e.KeyChar))
                 {
                     FocusPinBox();
                     _txtPin.AppendText(e.KeyChar.ToString());
@@ -1149,7 +1163,7 @@ namespace NearVeil
             Deactivate += (s, e) => UpdateFocusVisual();
             Shown += (s, e) =>
             {
-                if (_isPrimary && !_remoteClickThrough)
+                if (_isPrimary && _inlinePinActive)
                 {
                     FocusPinBox();
                     System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
@@ -1158,7 +1172,7 @@ namespace NearVeil
                     {
                         t.Stop();
                         t.Dispose();
-                        if (!IsDisposed && Visible) FocusPinBox();
+                        if (!IsDisposed && Visible && _inlinePinActive) FocusPinBox();
                     };
                     t.Start();
                 }
@@ -1168,7 +1182,21 @@ namespace NearVeil
                 CenterCard();
                 ApplyCaptureAndClickThroughModes();
                 UpdateStatus();
+                UpdateInlinePinVisibility();
             };
+        }
+
+        private void SetClickThroughStyle(bool clickThrough)
+        {
+            try
+            {
+                int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+                if (clickThrough)
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT);
+                else
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, (exStyle | NativeMethods.WS_EX_LAYERED) & ~NativeMethods.WS_EX_TRANSPARENT);
+            }
+            catch { }
         }
 
         private void ApplyCaptureAndClickThroughModes()
@@ -1183,14 +1211,60 @@ namespace NearVeil
             }
             catch { }
 
-            if (_remoteClickThrough)
+            if (_remoteClickThrough && !_inlinePinActive)
             {
-                try
-                {
-                    int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
-                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, exStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT);
-                }
-                catch { }
+                SetClickThroughStyle(true);
+            }
+        }
+
+        public void EnterInlinePinMode()
+        {
+            if (!_isPrimary || IsDisposed || !Visible) return;
+            _inlinePinActive = true;
+            if (_remoteClickThrough) SetClickThroughStyle(false);
+            _controller.SetInlinePinGuard(true);
+            UpdateInlinePinVisibility();
+            if (_lblError != null) _lblError.Text = "";
+            if (_txtPin != null) _txtPin.Clear();
+            FocusPinBox();
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 120;
+            t.Tick += (ts, te) =>
+            {
+                t.Stop();
+                t.Dispose();
+                if (!IsDisposed && Visible && _inlinePinActive) FocusPinBox();
+            };
+            t.Start();
+        }
+
+        public void ExitInlinePinMode()
+        {
+            if (!_isPrimary || !_remoteClickThrough || IsDisposed) return;
+            _inlinePinActive = false;
+            if (_txtPin != null) _txtPin.Clear();
+            if (_lblError != null) _lblError.Text = "";
+            UpdateInlinePinVisibility();
+            SetClickThroughStyle(true);
+            _controller.SetInlinePinGuard(false);
+        }
+
+        private void UpdateInlinePinVisibility()
+        {
+            if (!_isPrimary || IsDisposed) return;
+            bool showInput = _inlinePinActive;
+            if (_pinWrap != null) _pinWrap.Visible = showInput;
+            if (_btnUnlock != null) _btnUnlock.Visible = showInput;
+            if (_btnCancelInline != null) _btnCancelInline.Visible = (showInput && _remoteClickThrough);
+            if (!showInput && _remoteClickThrough && _lblHint != null)
+            {
+                _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+                _lblHint.Text = I18n.T("解锁方式：按 Win+Alt+U（或 Ctrl+Alt+Shift+U）在本屏输入 PIN 解锁",
+                    "To unlock: press Win+Alt+U (or Ctrl+Alt+Shift+U) to enter PIN right here");
+            }
+            else
+            {
+                UpdateFocusVisual();
             }
         }
 
@@ -1208,9 +1282,9 @@ namespace NearVeil
         private void BuildPrimaryUi()
         {
             _card = new System.Windows.Forms.Panel();
-            _card.Size = new Size(520, 410);
+            _card.Size = new Size(540, 424);
             _card.BackColor = Color.FromArgb(18, 24, 38);
-            _card.MouseDown += (s, e) => { if (!_remoteClickThrough) FocusPinBox(); };
+            _card.MouseDown += (s, e) => { if (_inlinePinActive) FocusPinBox(); };
             _card.Paint += (s, e) =>
             {
                 using (Pen pen = new Pen(Color.FromArgb(42, 56, 80), 1))
@@ -1224,116 +1298,114 @@ namespace NearVeil
             _lblTime.Font = new Font("Segoe UI Light", 54f, FontStyle.Regular);
             _lblTime.ForeColor = Color.FromArgb(241, 245, 249);
             _lblTime.TextAlign = ContentAlignment.MiddleCenter;
-            _lblTime.Bounds = new Rectangle(20, 22, 480, 88);
+            _lblTime.Bounds = new Rectangle(20, 20, 500, 88);
             _card.Controls.Add(_lblTime);
 
             _lblDate = new Label();
             _lblDate.Font = UiTheme.FontUi(11f, FontStyle.Regular);
             _lblDate.ForeColor = Color.FromArgb(148, 163, 184);
             _lblDate.TextAlign = ContentAlignment.MiddleCenter;
-            _lblDate.Bounds = new Rectangle(20, 110, 480, 26);
+            _lblDate.Bounds = new Rectangle(20, 108, 500, 26);
             _card.Controls.Add(_lblDate);
 
             _lblTitle = new Label();
             _lblTitle.Text = _persistentManual
-                ? I18n.T("🔒 NearVeil · 手工持久锁（不自动解锁）", "🔒 NearVeil · Manual Persistent Lock")
-                : I18n.T("NearVeil · 等待手机回到工位自动解锁", "NearVeil · Waiting for Phone to Return");
-            _lblTitle.Font = UiTheme.FontUi(12.5f, FontStyle.Bold);
+                ? I18n.T("🌙 NearVeil · 下班持久锁（UU 远程穿透 · 禁自动解锁）", "🌙 NearVeil · Persistent Lock (Remote-Ready)")
+                : I18n.T("🔒 NearVeil · 离开锁屏（手机回来自动解 / 同屏输 PIN）", "🔒 NearVeil · Privacy Veil (Auto-Unlock or PIN)");
+            _lblTitle.Font = UiTheme.FontUi(12f, FontStyle.Bold);
             _lblTitle.ForeColor = _persistentManual ? Color.FromArgb(251, 191, 36) : Color.FromArgb(96, 165, 250);
             _lblTitle.TextAlign = ContentAlignment.MiddleCenter;
-            _lblTitle.Bounds = new Rectangle(20, 154, 480, 30);
+            _lblTitle.Bounds = new Rectangle(20, 150, 500, 30);
             _card.Controls.Add(_lblTitle);
 
             _lblStatus = new Label();
             _lblStatus.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
             _lblStatus.ForeColor = Color.FromArgb(203, 213, 225);
             _lblStatus.TextAlign = ContentAlignment.MiddleCenter;
-            _lblStatus.Bounds = new Rectangle(28, 188, 464, 40);
+            _lblStatus.Bounds = new Rectangle(24, 184, 492, 42);
             _card.Controls.Add(_lblStatus);
 
             _lblSessionNote = new Label();
             _lblSessionNote.UseMnemonic = false;
             _lblSessionNote.Text = _remoteClickThrough
-                ? I18n.T("● 远程穿透已启用（UU远程可正常查看与操作，旁人只见锁屏）", "● Remote passthrough ON (remote desktop sees real screen; onlookers see veil)")
-                : I18n.T("● 桌面会话保持活跃 · 后台任务与界面自动化持续运行", "● Desktop session stays active — background & GUI tasks keep running");
-            _lblSessionNote.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
+                ? I18n.T("● 远程穿透已启用（UU 远程可正常操作，旁人只见锁屏）", "● Remote passthrough ON (remote desktop sees real screen; onlookers see veil)")
+                : I18n.T("● 桌面会话保持活跃 · AI Agent 与后台界面自动化持续运行", "● Desktop session stays active — AI agents & GUI automation keep running");
+            _lblSessionNote.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
             _lblSessionNote.ForeColor = Color.FromArgb(74, 222, 128);
             _lblSessionNote.TextAlign = ContentAlignment.MiddleCenter;
-            _lblSessionNote.Bounds = new Rectangle(20, 236, 480, 26);
+            _lblSessionNote.Bounds = new Rectangle(20, 232, 500, 26);
             _card.Controls.Add(_lblSessionNote);
 
             bool hasPin = !string.IsNullOrEmpty(_controller.Config.PinHash);
 
             _lblHint = new Label();
-            if (_remoteClickThrough)
+            _lblHint.Font = UiTheme.FontUi(9f, FontStyle.Regular);
+            _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+            _lblHint.TextAlign = ContentAlignment.MiddleCenter;
+            _lblHint.Bounds = new Rectangle(20, 276, 500, 26);
+            _card.Controls.Add(_lblHint);
+
+            // ALWAYS build inline PIN / manual unlock controls right inside this same window (ZERO popup dialogs!)
+            if (hasPin)
             {
-                _lblHint.Text = I18n.T("解锁方式：按 Ctrl+Alt+Shift+U 或右键系统托盘解除手工锁", "To unlock: press Ctrl+Alt+Shift+U or use NearVeil tray menu");
-                _lblHint.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
-                _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
-                _lblHint.TextAlign = ContentAlignment.MiddleCenter;
-                _lblHint.Bounds = new Rectangle(24, 302, 472, 42);
-                _card.Controls.Add(_lblHint);
+                int startX = _remoteClickThrough ? 76 : 124;
+                _pinWrap = new System.Windows.Forms.Panel();
+                _pinWrap.Bounds = new Rectangle(startX, 310, 194, 40);
+                _pinWrap.BackColor = UiTheme.StatusAmber;
+                _pinWrap.Padding = new Padding(2);
+                _pinWrap.MouseDown += (s, e) => FocusPinBox();
+                _card.Controls.Add(_pinWrap);
+
+                _txtPin = new TextBox();
+                _txtPin.PasswordChar = '●';
+                _txtPin.ImeMode = ImeMode.Disable;
+                _txtPin.Font = new Font("Segoe UI", 13.5f, FontStyle.Regular);
+                _txtPin.BackColor = Color.FromArgb(11, 15, 23);
+                _txtPin.ForeColor = Color.White;
+                _txtPin.BorderStyle = BorderStyle.None;
+                _txtPin.TextAlign = HorizontalAlignment.Center;
+                _txtPin.Dock = DockStyle.Fill;
+                _txtPin.GotFocus += (s, e) => UpdateFocusVisual();
+                _txtPin.LostFocus += (s, e) => UpdateFocusVisual();
+                _txtPin.KeyDown += (s, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; TryManualUnlock(); }
+                    else if (e.KeyCode == Keys.Escape && _remoteClickThrough) { e.SuppressKeyPress = true; ExitInlinePinMode(); }
+                };
+                _pinWrap.Controls.Add(_txtPin);
+
+                _btnUnlock = new Button();
+                _btnUnlock.Text = I18n.T("解锁", "Unlock");
+                UiTheme.StylePrimaryButton(_btnUnlock);
+                _btnUnlock.Bounds = new Rectangle(startX + 204, 312, 92, 36);
+                _btnUnlock.Click += (s, e) => TryManualUnlock();
+                _card.Controls.Add(_btnUnlock);
+
+                if (_remoteClickThrough)
+                {
+                    _btnCancelInline = new Button();
+                    _btnCancelInline.Text = I18n.T("返回穿透", "Back");
+                    UiTheme.StyleSecondaryButton(_btnCancelInline);
+                    _btnCancelInline.Bounds = new Rectangle(startX + 304, 312, 84, 36);
+                    _btnCancelInline.Click += (s, e) => ExitInlinePinMode();
+                    _card.Controls.Add(_btnCancelInline);
+                }
             }
             else
             {
-                _lblHint.Text = hasPin
-                    ? I18n.T("输入应急 PIN 手动解锁", "Enter emergency PIN to unlock")
-                    : I18n.T("未设置 PIN，可点击下方按钮或按 Ctrl+Alt+Shift+U 解锁", "No PIN set — click below or press Ctrl+Alt+Shift+U");
-                _lblHint.Font = UiTheme.FontUi(9f, FontStyle.Regular);
-                _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
-                _lblHint.TextAlign = ContentAlignment.MiddleCenter;
-                _lblHint.Bounds = new Rectangle(28, 282, 464, 24);
-                _card.Controls.Add(_lblHint);
-
-                if (hasPin)
-                {
-                    _pinWrap = new System.Windows.Forms.Panel();
-                    _pinWrap.Bounds = new Rectangle(114, 312, 190, 40);
-                    _pinWrap.BackColor = UiTheme.StatusAmber;
-                    _pinWrap.Padding = new Padding(2);
-                    _pinWrap.MouseDown += (s, e) => FocusPinBox();
-                    _card.Controls.Add(_pinWrap);
-
-                    _txtPin = new TextBox();
-                    _txtPin.PasswordChar = '●';
-                    _txtPin.ImeMode = ImeMode.Disable;
-                    _txtPin.Font = new Font("Segoe UI", 13.5f, FontStyle.Regular);
-                    _txtPin.BackColor = Color.FromArgb(11, 15, 23);
-                    _txtPin.ForeColor = Color.White;
-                    _txtPin.BorderStyle = BorderStyle.None;
-                    _txtPin.TextAlign = HorizontalAlignment.Center;
-                    _txtPin.Dock = DockStyle.Fill;
-                    _txtPin.GotFocus += (s, e) => UpdateFocusVisual();
-                    _txtPin.LostFocus += (s, e) => UpdateFocusVisual();
-                    _txtPin.KeyDown += (s, e) =>
-                    {
-                        if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; TryManualUnlock(); }
-                    };
-                    _pinWrap.Controls.Add(_txtPin);
-
-                    _btnUnlock = new Button();
-                    _btnUnlock.Text = I18n.T("解锁", "Unlock");
-                    UiTheme.StylePrimaryButton(_btnUnlock);
-                    _btnUnlock.Bounds = new Rectangle(314, 314, 94, 36);
-                    _btnUnlock.Click += (s, e) => TryManualUnlock();
-                    _card.Controls.Add(_btnUnlock);
-                }
-                else
-                {
-                    _btnUnlock = new Button();
-                    _btnUnlock.Text = I18n.T("手动解锁", "Unlock Manually");
-                    UiTheme.StylePrimaryButton(_btnUnlock);
-                    _btnUnlock.Bounds = new Rectangle(160, 314, 200, 36);
-                    _btnUnlock.Click += (s, e) => TryManualUnlock();
-                    _card.Controls.Add(_btnUnlock);
-                }
+                _btnUnlock = new Button();
+                _btnUnlock.Text = I18n.T("手动解锁（蓝牙失效兜底）", "Unlock Manually");
+                UiTheme.StylePrimaryButton(_btnUnlock);
+                _btnUnlock.Bounds = new Rectangle(150, 312, 240, 36);
+                _btnUnlock.Click += (s, e) => TryManualUnlock();
+                _card.Controls.Add(_btnUnlock);
             }
 
             _lblError = new Label();
             _lblError.Font = UiTheme.FontUi(9f, FontStyle.Regular);
             _lblError.ForeColor = Color.FromArgb(248, 113, 113);
             _lblError.TextAlign = ContentAlignment.MiddleCenter;
-            _lblError.Bounds = new Rectangle(28, 360, 464, 26);
+            _lblError.Bounds = new Rectangle(24, 362, 492, 26);
             _card.Controls.Add(_lblError);
         }
 
@@ -1355,7 +1427,7 @@ namespace NearVeil
 
         public void FocusPinBox()
         {
-            if (!_isPrimary || _remoteClickThrough || IsDisposed || !Visible) return;
+            if (!_isPrimary || !_inlinePinActive || IsDisposed || !Visible) return;
             NativeMethods.ForceForegroundWindow(Handle);
             Activate();
             if (_txtPin != null && !_txtPin.IsDisposed) _txtPin.Focus();
@@ -1364,12 +1436,18 @@ namespace NearVeil
 
         private void UpdateFocusVisual()
         {
-            if (!_isPrimary || _remoteClickThrough || IsDisposed || _txtPin == null || _pinWrap == null || _lblHint == null) return;
+            if (!_isPrimary || !_inlinePinActive || IsDisposed || _lblHint == null) return;
+            if (_txtPin == null || _pinWrap == null)
+            {
+                _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
+                _lblHint.Text = I18n.T("未设 PIN · 可点击下方按钮或按 Win+Alt+U 手动解锁", "No PIN set — click below or press Win+Alt+U to unlock");
+                return;
+            }
             bool focused = _txtPin.Focused && NativeMethods.GetForegroundWindow() == Handle;
             _pinWrap.BackColor = focused ? UiTheme.AccentBlue : UiTheme.StatusAmber;
             _lblHint.ForeColor = focused ? Color.FromArgb(147, 197, 253) : Color.FromArgb(251, 191, 36);
             _lblHint.Text = focused
-                ? I18n.T("✓ 密码框已锁定焦点，请直接输入 PIN（按回车解锁）", "✓ PIN box focused — safe to type (press Enter)")
+                ? I18n.T("✓ 同屏密码框已锁定焦点，直接输 PIN 按回车解锁（蓝牙失效随时可用）", "✓ Same-window PIN box focused — type PIN + Enter anytime")
                 : I18n.T("⚠ 请点击密码框聚焦（后台误输入已自动拦截）", "⚠ Click PIN box to focus (background typing blocked)");
         }
 
@@ -1425,16 +1503,34 @@ namespace NearVeil
     public class HotkeyWindow : NativeWindow, IDisposable
     {
         public event Action<int> HotkeyPressed;
-        private const int ID_LOCK = 1001;
-        private const int ID_UNLOCK = 1002;
+        public const int ID_LOCK_PERSIST = 1001;
+        public const int ID_UNLOCK_LEGACY = 1002;
+        public const int ID_LOCK_SMART = 1003;
+        public const int ID_LOCK_PERSIST_WIN = 1004;
+        public const int ID_UNLOCK_WIN = 1005;
+
+        public bool WinAltLRegistered { get; private set; }
+        public bool WinAltURegistered { get; private set; }
+        public bool WinAltShiftLRegistered { get; private set; }
 
         public HotkeyWindow()
         {
             CreateHandle(new CreateParams());
-            NativeMethods.RegisterHotKey(Handle, ID_LOCK,
+            // Primary ergonomic hotkeys (feel like Win+L, zero IDE/browser conflict)
+            WinAltLRegistered = NativeMethods.RegisterHotKey(Handle, ID_LOCK_SMART,
+                NativeMethods.MOD_WIN | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
+                (uint)Keys.L);
+            WinAltURegistered = NativeMethods.RegisterHotKey(Handle, ID_UNLOCK_WIN,
+                NativeMethods.MOD_WIN | NativeMethods.MOD_ALT | NativeMethods.MOD_NOREPEAT,
+                (uint)Keys.U);
+            WinAltShiftLRegistered = NativeMethods.RegisterHotKey(Handle, ID_LOCK_PERSIST_WIN,
+                NativeMethods.MOD_WIN | NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT,
+                (uint)Keys.L);
+            // Legacy hotkeys preserved for backwards compatibility
+            NativeMethods.RegisterHotKey(Handle, ID_LOCK_PERSIST,
                 NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT,
                 (uint)Keys.L);
-            NativeMethods.RegisterHotKey(Handle, ID_UNLOCK,
+            NativeMethods.RegisterHotKey(Handle, ID_UNLOCK_LEGACY,
                 NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_SHIFT | NativeMethods.MOD_NOREPEAT,
                 (uint)Keys.U);
         }
@@ -1449,8 +1545,11 @@ namespace NearVeil
         {
             if (Handle != IntPtr.Zero)
             {
-                NativeMethods.UnregisterHotKey(Handle, ID_LOCK);
-                NativeMethods.UnregisterHotKey(Handle, ID_UNLOCK);
+                NativeMethods.UnregisterHotKey(Handle, ID_LOCK_PERSIST);
+                NativeMethods.UnregisterHotKey(Handle, ID_UNLOCK_LEGACY);
+                NativeMethods.UnregisterHotKey(Handle, ID_LOCK_SMART);
+                NativeMethods.UnregisterHotKey(Handle, ID_LOCK_PERSIST_WIN);
+                NativeMethods.UnregisterHotKey(Handle, ID_UNLOCK_WIN);
                 DestroyHandle();
             }
         }
@@ -1465,6 +1564,7 @@ namespace NearVeil
         public bool IsLocked { get; private set; }
         public bool IsManualPersistentLock { get; private set; }
         public bool IsRemoteClickThrough { get; private set; }
+        public bool IsAutoUnlockArmed { get; private set; }
         public bool IsCalibrating { get; set; }
         public bool AllowCurtainClose { get; private set; }
 
@@ -1529,8 +1629,7 @@ namespace NearVeil
         private readonly uint _currentPid = (uint)Process.GetCurrentProcess().Id;
         private IntPtr _kbHookHandle = IntPtr.Zero;
         private NativeMethods.LowLevelKeyboardProc _kbHookProc;
-        private volatile bool _kbGuardForPinDialog = false;
-        private Form _activePinDialog;
+        private volatile bool _inlinePinGuardActive = false;
         private DateTime _lastRefocusPostAt = DateTime.MinValue;
         private readonly CameraPresenceVerifier _cameraVerifier = new CameraPresenceVerifier();
         private bool _camCheckInFlight = false;
@@ -1576,12 +1675,15 @@ namespace NearVeil
             _tickTimer.Tick += OnGuardTick;
             _tickTimer.Start();
 
-            Log(I18n.T("▶ NearVeil 已启动", "▶ NearVeil started"));
+            Log(I18n.T("▶ NearVeil v2.0 已启动", "▶ NearVeil v2.0 started"));
             if (Config.MonitoringEnabled)
             {
-                Log(string.Format(I18n.T("● 自动守护已就绪 · 手机={0} · 距离档位={1} (解锁≥{2} / 锁屏<{3} dBm)",
-                    "● Guard active · phone={0} · range={1} (unlock>={2} / lock<{3} dBm)"),
-                    GetTargetDisplay(), I18n.PresetDisplay(Config.DistancePreset), Config.UnlockRssi, Config.LockRssi));
+                string modeLabel = Config.AutoLockOnLeave
+                    ? I18n.T("含自动离开锁", "Auto-lock + Auto-unlock")
+                    : I18n.T("手动锁屏(Win+Alt+L) + 靠近自动解锁", "Manual-Lock (Win+Alt+L) + Auto-Unlock");
+                Log(string.Format(I18n.T("● 已就绪 · 模式={0} · 手机={1} · 解锁≥{2} / 离开判定<{3} dBm",
+                    "● Ready · mode={0} · phone={1} · unlock>={2} / leave<{3} dBm"),
+                    modeLabel, GetTargetDisplay(), Config.UnlockRssi, Config.LockRssi));
             }
         }
 
@@ -1610,20 +1712,30 @@ namespace NearVeil
         public string GetLockScreenStatusText()
         {
             if (IsManualPersistentLock)
-                return I18n.T("下班 / 长时间离开专用 · 蓝牙靠近不会误解锁", "Persistent manual lock · Proximity auto-unlock disabled");
+                return I18n.T("下班 / UU 远程穿透模式 · 禁自动解锁 · 按 Win+Alt+U 同屏输 PIN",
+                    "Persistent remote mode · Auto-unlock OFF · Press Win+Alt+U for inline PIN");
 
             if (!Config.MonitoringEnabled)
-                return I18n.T("手动防窥锁定 · 自动监测已暂停", "Manual veil · Auto-guard paused");
+                return I18n.T("已锁屏 · 靠近自动解锁已暂停 · 可直接同屏输 PIN",
+                    "Veiled · Auto-unlock paused · Enter PIN right here");
 
-            string rssiPart = (EffectiveRssi < 0 && (DateTime.Now - LastBlePacketTime).TotalSeconds <= 15)
-                ? string.Format(" · {0} dBm", EffectiveRssi)
-                : "";
+            if (!IsAutoUnlockArmed)
+                return I18n.T("已手动锁屏 · 拿手机离开工位后激活自动解锁（也可直接同屏输 PIN）",
+                    "Veiled · Leave desk with phone to arm auto-unlock (or enter PIN here)");
+
+            double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+            if (sinceBle > 20)
+                return I18n.T("等待手机回到工位 · 若手机息屏未感应，可直接同屏输 PIN 或点亮手机屏",
+                    "Waiting for phone · If BLE sleeps, enter PIN here or wake phone screen");
+
+            string rssiPart = EffectiveRssi < 0 ? string.Format(" · {0} dBm", EffectiveRssi) : "";
             if (IsDistanceGatedMode())
             {
-                return string.Format(I18n.T("{0}{1}（需 ≥ {2} dBm 自动解锁）", "{0}{1} (unlocks at >= {2} dBm)"),
+                return string.Format(I18n.T("{0}{1}（≥ {2} dBm 自动解锁 · 或直接同屏输 PIN）",
+                    "{0}{1} (>= {2} dBm auto-unlock · or enter PIN here)"),
                     GetTargetDisplay(), rssiPart, Config.UnlockRssi);
             }
-            return string.Format(I18n.T("等待 {0} 蓝牙靠近...", "Waiting for {0}..."), GetTargetDisplay());
+            return string.Format(I18n.T("等待 {0} 蓝牙靠近（或直接同屏输 PIN）...", "Waiting for {0} (or enter PIN here)..."), GetTargetDisplay());
         }
 
         public bool IsDistanceGatedMode()
@@ -1687,6 +1799,14 @@ namespace NearVeil
                             Config.ConfigVersion = 4;
                             migrated = true;
                         }
+                        if (Config.ConfigVersion < 5)
+                        {
+                            // v2.0 Manual-Lock-First pivot: zero desk false locks, auto-unlock on return
+                            Config.AutoLockOnLeave = false;
+                            Config.MonitoringEnabled = true;
+                            Config.ConfigVersion = 5;
+                            migrated = true;
+                        }
                         if (migrated) SaveConfig();
                         return;
                     }
@@ -1694,7 +1814,7 @@ namespace NearVeil
             }
             catch { }
             Config = new AppConfig();
-            Config.ConfigVersion = 4;
+            Config.ConfigVersion = 5;
             SaveConfig();
         }
 
@@ -1887,19 +2007,26 @@ namespace NearVeil
             menu.Items.Add(_mnuStatus);
             menu.Items.Add(new ToolStripSeparator());
 
+            ToolStripMenuItem mnuSmartLock = new ToolStripMenuItem(I18n.T("🔒 一键锁屏（回来自动解锁 · Win+Alt+L）", "🔒 Lock Screen (Auto-Unlock · Win+Alt+L)"));
+            mnuSmartLock.Font = new Font(menu.Font, FontStyle.Bold);
+            mnuSmartLock.Click += (s, e) => LockAutoUnlockReady();
+            menu.Items.Add(mnuSmartLock);
+
+            ToolStripMenuItem mnuManualLock = new ToolStripMenuItem(I18n.T("🌙 下班持久锁（UU 远程穿透 · 不自动解锁）", "🌙 Persistent Lock (Remote-Ready · No Auto-Unlock)"));
+            mnuManualLock.Click += (s, e) => LockPersistentManual(true);
+            menu.Items.Add(mnuManualLock);
+
+            ToolStripMenuItem mnuUnlock = new ToolStripMenuItem(I18n.T("🔓 同屏解锁（Win+Alt+U）", "🔓 Unlock Inline (Win+Alt+U)"));
+            mnuUnlock.Click += (s, e) => RequestInteractiveUnlock();
+            menu.Items.Add(mnuUnlock);
+
+            menu.Items.Add(new ToolStripSeparator());
+
             ToolStripMenuItem mnuOpen = new ToolStripMenuItem(I18n.T("打开 NearVeil 主界面", "Open NearVeil"));
             mnuOpen.Click += (s, e) => ShowMainWindow();
             menu.Items.Add(mnuOpen);
 
-            ToolStripMenuItem mnuManualLock = new ToolStripMenuItem(I18n.T("🔒 手工持久锁（下班 / UU远程兼容）", "🔒 Manual Persistent Lock (Remote-Ready)"));
-            mnuManualLock.Click += (s, e) => LockPersistentManual(true);
-            menu.Items.Add(mnuManualLock);
-
-            ToolStripMenuItem mnuUnlock = new ToolStripMenuItem(I18n.T("🔓 解除锁屏 (Ctrl+Alt+Shift+U)", "🔓 Unlock Screen (Ctrl+Alt+Shift+U)"));
-            mnuUnlock.Click += (s, e) => RequestInteractiveUnlock();
-            menu.Items.Add(mnuUnlock);
-
-            _mnuToggle = new ToolStripMenuItem(I18n.T("暂停自动守护", "Pause Guard"));
+            _mnuToggle = new ToolStripMenuItem(I18n.T("暂停靠近自动解锁", "Pause Auto-Unlock"));
             _mnuToggle.Click += (s, e) => ToggleMonitoring();
             menu.Items.Add(_mnuToggle);
 
@@ -1992,12 +2119,12 @@ namespace NearVeil
             if (old != null) old.Dispose();
 
             if (_mnuToggle != null)
-                _mnuToggle.Text = Config.MonitoringEnabled ? I18n.T("暂停自动守护", "Pause Auto-Guard") : I18n.T("开启自动守护", "Resume Auto-Guard");
+                _mnuToggle.Text = Config.MonitoringEnabled ? I18n.T("暂停靠近自动解锁", "Pause Auto-Unlock") : I18n.T("开启靠近自动解锁", "Resume Auto-Unlock");
             if (_mnuCamOff != null) _mnuCamOff.Checked = (Config.CameraAssistMode != "OnDemand" && Config.CameraAssistMode != "Continuous");
             if (_mnuCamOnDemand != null) _mnuCamOnDemand.Checked = (Config.CameraAssistMode == "OnDemand");
             if (_mnuCamContinuous != null) _mnuCamContinuous.Checked = (Config.CameraAssistMode == "Continuous");
             if (_mnuStatus != null)
-                _mnuStatus.Text = IsLocked ? I18n.T("状态：🔒 已锁屏", "Status: 🔒 Veiled") : (Config.MonitoringEnabled ? I18n.T("状态：● 守护中", "Status: ● Guarding") : I18n.T("状态：⏸ 已暂停", "Status: ⏸ Paused"));
+                _mnuStatus.Text = IsLocked ? I18n.T("状态：🔒 已锁屏", "Status: 🔒 Veiled") : (Config.MonitoringEnabled ? (Config.AutoLockOnLeave ? I18n.T("状态：● 自动锁+解", "Status: ● Auto Lock+Unlock") : I18n.T("状态：● 就绪（手动锁+靠近解）", "Status: ● Ready (Manual Lock)")) : I18n.T("状态：⏸ 已暂停", "Status: ⏸ Paused"));
         }
 
         private void SetupHotkeys()
@@ -2007,9 +2134,16 @@ namespace NearVeil
                 _hotkeyWindow = new HotkeyWindow();
                 _hotkeyWindow.HotkeyPressed += (id) =>
                 {
-                    if (id == 1001) LockPersistentManual(true);
-                    else if (id == 1002 && IsLocked) RequestInteractiveUnlock();
+                    if (id == HotkeyWindow.ID_LOCK_SMART) LockAutoUnlockReady();
+                    else if (id == HotkeyWindow.ID_LOCK_PERSIST || id == HotkeyWindow.ID_LOCK_PERSIST_WIN) LockPersistentManual(true);
+                    else if ((id == HotkeyWindow.ID_UNLOCK_LEGACY || id == HotkeyWindow.ID_UNLOCK_WIN) && IsLocked) RequestInteractiveUnlock();
                 };
+                if (!_hotkeyWindow.WinAltLRegistered || !_hotkeyWindow.WinAltURegistered)
+                {
+                    Log(string.Format(I18n.T("⚠ 部分快捷键被系统或其他软件占用（Win+Alt+L={0}, Win+Alt+U={1}），仍可用 Ctrl+Alt+Shift+L/U 或托盘图标。",
+                        "⚠ Some hotkeys already taken (Win+Alt+L={0}, Win+Alt+U={1}); Ctrl+Alt+Shift+L/U and tray still work."),
+                        _hotkeyWindow.WinAltLRegistered, _hotkeyWindow.WinAltURegistered));
+                }
             }
             catch { }
         }
@@ -2410,6 +2544,19 @@ namespace NearVeil
             {
                 _arriveStartedAt = DateTime.MinValue;
 
+                // v2.0 Manual-Lock-First default: 0% desk false locks while sitting at PC!
+                if (!Config.AutoLockOnLeave)
+                {
+                    _awayStartedAt = DateTime.MinValue;
+                    _awayLoggedForCurrentEpisode = false;
+                    ResetCusum();
+                    ClosePreDims();
+                    LastStateMessage = (hasFreshBle && rssi < 0)
+                        ? string.Format(I18n.T("就绪 · 手机 {0} dBm · 离开按 Win+Alt+L 锁屏", "Ready · Phone {0} dBm · Press Win+Alt+L to lock"), rssi)
+                        : I18n.T("就绪 · 离开按 Win+Alt+L 锁屏（回来靠近自动解）", "Ready · Press Win+Alt+L to lock (auto-unlock on return)");
+                    return;
+                }
+
                 string camMode = Config.CameraAssistMode ?? "Off";
                 bool camContinuous = (camMode == "Continuous");
                 bool camOnDemand = (camMode == "OnDemand");
@@ -2729,6 +2876,27 @@ namespace NearVeil
                     return;
                 }
 
+                // Leave-Armed State Machine: after a manual lock while standing at desk, wait until the
+                // phone actually moves away or goes quiet once before arming proximity auto-unlock!
+                if (!IsAutoUnlockArmed)
+                {
+                    double lockedSec = _lockedAt == DateTime.MinValue ? 0 : (now - _lockedAt).TotalSeconds;
+                    bool leftWeak = hasFreshBle && _lastBurstRssi < 0 && _lastBurstRssi < Config.LockRssi;
+                    bool leftQuiet = sinceBle >= 12.0;
+                    if (lockedSec >= 6.0 && (leftWeak || leftQuiet))
+                    {
+                        IsAutoUnlockArmed = true;
+                        _arriveStartedAt = DateTime.MinValue;
+                        LogTelemetry("AUTO_UNLOCK_ARMED", _lastBurstRssi, rssi, 0, sinceBle, userIdleSec, leftWeak ? "weak_signal" : "ble_quiet");
+                        Log(I18n.T("● 已检测到离开，靠近自动解锁已激活（也可随时同屏输 PIN）", "● Departure detected — proximity auto-unlock armed (or enter PIN here)"));
+                    }
+                    else
+                    {
+                        LastStateMessage = GetLockScreenStatusText();
+                        return;
+                    }
+                }
+
                 // Dual-Path Resilient Auto-Unlock:
                 // Path A: Strong desk signal (>= UnlockRssi) -> instant unlock (< 0.5s)
                 // Path B: 2 consecutive committed bursts comfortably above lock floor (>= LockRssi + 6) -> handles face-down/angled phone!
@@ -2750,8 +2918,7 @@ namespace NearVeil
                 {
                     _arriveStartedAt = DateTime.MinValue;
                     if (!hasFreshBle && sinceBle >= 45.0) RestartBleWatcher("locked_silent");
-                    string rPart = hasFreshBle ? string.Format(" ({0} dBm)", rssi) : "";
-                    LastStateMessage = string.Format(I18n.T("已锁屏 · 等待手机靠近 ≥ {0} dBm{1}", "Veiled · Waiting for >= {0} dBm{1}"), Config.UnlockRssi, rPart);
+                    LastStateMessage = GetLockScreenStatusText();
                 }
             }
         }
@@ -2843,6 +3010,11 @@ namespace NearVeil
             double sinceSeen = LastSeenTime == DateTime.MinValue ? 999999 : (now - LastSeenTime).TotalSeconds;
             if (!IsLocked)
             {
+                if (!Config.AutoLockOnLeave)
+                {
+                    LastStateMessage = I18n.T("就绪（远距模式）· 离开按 Win+Alt+L 锁屏", "Ready (Far) · Press Win+Alt+L to lock");
+                    return;
+                }
                 if (_consecutiveMisses > 0 && _firstMissAt != DateTime.MinValue)
                 {
                     double missSec = (now - _firstMissAt).TotalSeconds;
@@ -2945,12 +3117,37 @@ namespace NearVeil
             finally { _probeRunning = false; }
         }
 
+        public void LockAutoUnlockReady()
+        {
+            if (IsLocked) return;
+            IsLocked = true;
+            IsManualPersistentLock = false;
+            IsRemoteClickThrough = false;
+            IsAutoUnlockArmed = false;
+            AllowCurtainClose = false;
+            _lockedAt = DateTime.Now;
+            _arriveStartedAt = DateTime.MinValue;
+            _manualLockHoldUntil = DateTime.MinValue;
+            _awayStartedAt = DateTime.MinValue;
+            _awayLoggedForCurrentEpisode = false;
+            ResetCusum();
+
+            Config.LastLockAt = _lockedAt.ToString("HH:mm:ss");
+            SaveConfig();
+
+            LogTelemetry("LOCK_MANUAL_SMART", _lastRawRssi, EffectiveRssi, 0, 0, NativeMethods.GetUserIdleSeconds(), "leave_armed=pending");
+            Log(I18n.T("🔒 已手动锁屏（离座后自动激活靠近解锁 · 同屏可随时输 PIN）", "🔒 Locked (leave desk to arm auto-unlock · inline PIN ready)"));
+            ShowCurtains();
+            UpdateTrayUi();
+        }
+
         public void LockPersistentManual(bool enableRemoteClickThrough)
         {
             if (IsLocked) CloseCurtains();
             IsLocked = true;
             IsManualPersistentLock = true;
             IsRemoteClickThrough = enableRemoteClickThrough;
+            IsAutoUnlockArmed = false;
             AllowCurtainClose = false;
             _lockedAt = DateTime.Now;
             _arriveStartedAt = DateTime.MinValue;
@@ -2959,8 +3156,8 @@ namespace NearVeil
             SaveConfig();
 
             Log(enableRemoteClickThrough
-                ? I18n.T("🔒 已开启手工持久锁（不自动解锁 · UU远程穿透兼容）", "🔒 Manual persistent lock ON (no auto-unlock · remote-ready)")
-                : I18n.T("🔒 已开启手工持久锁（不自动解锁）", "🔒 Manual persistent lock ON (no auto-unlock)"));
+                ? I18n.T("🌙 已开启下班持久锁（不自动解锁 · UU 远程穿透兼容）", "🌙 Persistent manual lock ON (no auto-unlock · remote-ready)")
+                : I18n.T("🌙 已开启下班持久锁（不自动解锁）", "🌙 Persistent manual lock ON (no auto-unlock)"));
             ShowCurtains();
             UpdateTrayUi();
         }
@@ -2971,6 +3168,7 @@ namespace NearVeil
             IsLocked = true;
             IsManualPersistentLock = false;
             IsRemoteClickThrough = false;
+            IsAutoUnlockArmed = !isManual;
             AllowCurtainClose = false;
             _lockedAt = DateTime.Now;
             _arriveStartedAt = DateTime.MinValue;
@@ -2984,6 +3182,13 @@ namespace NearVeil
             UpdateTrayUi();
         }
 
+        public void SetInlinePinGuard(bool active)
+        {
+            _inlinePinGuardActive = active;
+            if (active || (IsLocked && !IsRemoteClickThrough)) InstallKeyboardGuard();
+            else UninstallKeyboardGuard();
+        }
+
         public void RequestInteractiveUnlock()
         {
             if (!IsLocked) return;
@@ -2992,84 +3197,14 @@ namespace NearVeil
                 Unlock(I18n.T("手动解锁", "Manual unlock"), true);
                 return;
             }
-            if (!IsRemoteClickThrough)
+            // ZERO separate popup dialogs! Always enter/focus PIN input INSIDE the lock curtain itself.
+            if (IsRemoteClickThrough)
+            {
+                foreach (var c in _curtains) c.EnterInlinePinMode();
+            }
+            else
             {
                 foreach (var c in _curtains) c.FocusPinBox();
-                return;
-            }
-
-            // Click-through persistent lock: show a topmost clickable PIN dialog with focus & leak guard
-            using (Form dlg = new Form())
-            {
-                dlg.Text = I18n.T("解除手工持久锁", "Unlock NearVeil");
-                dlg.Icon = UiTheme.GetEmbeddedExeIcon();
-                dlg.Size = new Size(360, 185);
-                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.StartPosition = FormStartPosition.CenterScreen;
-                dlg.TopMost = true;
-                dlg.MaximizeBox = false;
-                dlg.MinimizeBox = false;
-                dlg.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
-
-                Label l = new Label();
-                l.Text = I18n.T("请输入本地解锁 PIN（已开启防后台泄密保护）：", "Enter emergency PIN (background leak protection ON):");
-                l.Location = new Point(16, 16);
-                l.AutoSize = true;
-                dlg.Controls.Add(l);
-
-                TextBox tb = new TextBox();
-                tb.PasswordChar = '●';
-                tb.ImeMode = ImeMode.Disable;
-                tb.Location = new Point(16, 44);
-                tb.Size = new Size(310, 26);
-                dlg.Controls.Add(tb);
-
-                Button btnOk = new Button();
-                btnOk.Text = I18n.T("解锁", "Unlock");
-                UiTheme.StylePrimaryButton(btnOk);
-                btnOk.Location = new Point(16, 88);
-                btnOk.Size = new Size(100, 32);
-                Action tryPin = () =>
-                {
-                    if (!SecurityHelper.VerifyPin(tb.Text, Config))
-                    {
-                        MessageBox.Show(dlg, I18n.T("PIN 不正确", "Incorrect PIN"), "NearVeil", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        tb.Clear(); tb.Focus();
-                        return;
-                    }
-                    dlg.DialogResult = DialogResult.OK;
-                    dlg.Close();
-                };
-                btnOk.Click += (s, e) => tryPin();
-                tb.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; tryPin(); } };
-                dlg.Controls.Add(btnOk);
-
-                dlg.Shown += (s, e) =>
-                {
-                    NativeMethods.ForceForegroundWindow(dlg.Handle);
-                    dlg.Activate();
-                    tb.Focus();
-                };
-
-                _activePinDialog = dlg;
-                _kbGuardForPinDialog = true;
-                InstallKeyboardGuard();
-                DialogResult dr;
-                try
-                {
-                    dr = dlg.ShowDialog();
-                }
-                finally
-                {
-                    _kbGuardForPinDialog = false;
-                    _activePinDialog = null;
-                    if (!IsLocked || IsRemoteClickThrough) UninstallKeyboardGuard();
-                }
-
-                if (dr == DialogResult.OK)
-                {
-                    Unlock(I18n.T("PIN 手动解锁", "PIN manual unlock"), true);
-                }
             }
         }
 
@@ -3079,6 +3214,8 @@ namespace NearVeil
             IsLocked = false;
             IsManualPersistentLock = false;
             IsRemoteClickThrough = false;
+            IsAutoUnlockArmed = false;
+            _inlinePinGuardActive = false;
             AllowCurtainClose = true;
             _awayStartedAt = DateTime.MinValue;
             _arriveStartedAt = DateTime.MinValue;
@@ -3166,7 +3303,7 @@ namespace NearVeil
         {
             try
             {
-                bool activeGuard = _kbGuardForPinDialog || (IsLocked && !IsRemoteClickThrough);
+                bool activeGuard = _inlinePinGuardActive || (IsLocked && !IsRemoteClickThrough);
                 if (nCode >= 0 && activeGuard)
                 {
                     int msg = wParam.ToInt32();
@@ -3182,16 +3319,20 @@ namespace NearVeil
                             uint vk = info.vkCode;
                             bool isModifier = (vk == 0x10 || vk == 0xA0 || vk == 0xA1 || // Shift
                                                vk == 0x11 || vk == 0xA2 || vk == 0xA3 || // Ctrl
-                                               vk == 0x12 || vk == 0xA4 || vk == 0xA5);  // Alt
-                            bool isEmergencyCombo = (vk == (uint)Keys.U) &&
+                                               vk == 0x12 || vk == 0xA4 || vk == 0xA5 || // Alt
+                                               vk == 0x5B || vk == 0x5C);                // LWin / RWin
+                            bool altDown = (NativeMethods.GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0;
+                            bool winDown = ((NativeMethods.GetAsyncKeyState((int)Keys.LWin) & 0x8000) != 0) ||
+                                           ((NativeMethods.GetAsyncKeyState((int)Keys.RWin) & 0x8000) != 0);
+                            bool isEmergencyLegacy = (vk == (uint)Keys.U) && altDown &&
                                 ((NativeMethods.GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0) &&
-                                ((NativeMethods.GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0) &&
                                 ((NativeMethods.GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0);
+                            bool isEmergencyWinAlt = (vk == (uint)Keys.U) && altDown && winDown;
 
-                            if (!isModifier && !isEmergencyCombo)
+                            if (!isModifier && !isEmergencyLegacy && !isEmergencyWinAlt)
                             {
                                 // If foreground window is NOT NearVeil (e.g. a hidden chat window behind the curtain!),
-                                // swallow physical keystrokes and pull focus back to our PIN box!
+                                // swallow physical keystrokes and pull focus back to our same-window PIN box!
                                 if (!NativeMethods.IsForegroundOwnedByProcess(_currentPid))
                                 {
                                     DateTime now = DateTime.Now;
@@ -3213,13 +3354,7 @@ namespace NearVeil
 
         private void RefocusUnlockInput()
         {
-            if (_kbGuardForPinDialog && _activePinDialog != null && !_activePinDialog.IsDisposed && _activePinDialog.Visible)
-            {
-                NativeMethods.ForceForegroundWindow(_activePinDialog.Handle);
-                _activePinDialog.Activate();
-                return;
-            }
-            if (IsLocked && !IsRemoteClickThrough)
+            if (IsLocked && (_inlinePinGuardActive || !IsRemoteClickThrough))
             {
                 foreach (LockCurtainForm f in _curtains) f.FocusPinBox();
             }
@@ -3399,7 +3534,7 @@ namespace NearVeil
             {
                 _lblStepBadge.Text = I18n.T("步骤 1 / 3", "STEP 1 OF 3");
                 _lblHeading.Text = I18n.T("配对并选择你的手机", "Select Your Phone");
-                _lblSub.Text = I18n.T("离开工位自动遮屏，回来自动解锁，不中断后台工作。", "Auto-veils when away, unlocks on return without pausing tasks.");
+                _lblSub.Text = I18n.T("离开按 Win+Alt+L 一键防窥（不断 AI/后台），回来手机靠近自动免密解锁。", "Press Win+Alt+L to veil (tasks keep running); auto-unlocks on return.");
                 _btnNext.Text = I18n.T("下一步", "Next");
 
                 _lblBtStatus = new Label();
@@ -3483,7 +3618,7 @@ namespace NearVeil
                 UiTheme.StyleSecondaryButton(btnPreview);
                 btnPreview.Location = new Point(212, 128);
                 btnPreview.Size = new Size(120, 34);
-                btnPreview.Click += (s, e) => _controller.Lock(I18n.T("预览测试", "Preview"), true);
+                btnPreview.Click += (s, e) => _controller.LockAutoUnlockReady();
                 _body.Controls.Add(btnPreview);
 
                 RunWizardCalibrationAsync();
@@ -3492,7 +3627,7 @@ namespace NearVeil
             {
                 _lblStepBadge.Text = I18n.T("步骤 3 / 3", "STEP 3 OF 3");
                 _lblHeading.Text = I18n.T("应急解锁与启动项", "Fallback PIN & Startup");
-                _lblSub.Text = I18n.T("手机没电时可用 PIN 解锁，也可留空跳过。", "Optional PIN if your phone runs out of battery.");
+                _lblSub.Text = I18n.T("强烈建议设置 4 位应急 PIN：手机息屏未感应或没电时，可直接在锁屏同窗口秒解。", "Recommended 4+ char PIN for instant same-window unlock if BLE sleeps or dies.");
                 _btnNext.Text = I18n.T("完成并开启守护", "Start Guarding");
 
                 Label lblPin = new Label();
@@ -3640,8 +3775,10 @@ namespace NearVeil
                     }
                 }
 
+                c.AutoLockOnLeave = false;
                 c.MonitoringEnabled = true;
                 c.SetupCompleted = true;
+                c.ConfigVersion = 5;
 
                 if (pin.Length >= 4)
                 {
@@ -4095,7 +4232,7 @@ namespace NearVeil
         private Label _lblPhoneName;
         private Label _lblSignalDetail;
         private Label _lblLastLock;
-        private Button _btnToggleGuard;
+        private Button _btnLockSmart;
         private Button _btnVeilNow;
         private Button _btnPinQuick;
         private Button _btnCalibrate;
@@ -4112,6 +4249,7 @@ namespace NearVeil
         private NumericUpDown _numOpacity;
         private NumericUpDown _numLockRssi;
         private NumericUpDown _numUnlockRssi;
+        private CheckBox _chkAutoLockOnLeave;
         private CheckBox _chkKeepSysAwake;
         private CheckBox _chkKeepDispAwake;
         private CheckBox _chkRemotePass;
@@ -4123,7 +4261,7 @@ namespace NearVeil
         private System.Windows.Forms.Timer _refreshTimer;
 
         private const int COMPACT_HEIGHT = 396;
-        private const int EXPANDED_HEIGHT = 812;
+        private const int EXPANDED_HEIGHT = 842;
 
         public MainForm(GuardController controller)
         {
@@ -4223,15 +4361,20 @@ namespace NearVeil
             sep.Bounds = new Rectangle(18, 118, 404, 1);
             card.Controls.Add(sep);
 
-            _btnToggleGuard = new Button();
-            _btnToggleGuard.Location = new Point(18, 134);
-            _btnToggleGuard.Size = new Size(184, 38);
-            UiTheme.StylePrimaryButton(_btnToggleGuard);
-            _btnToggleGuard.Click += (s, e) => { _controller.ToggleMonitoring(); UpdateLiveView(); };
-            card.Controls.Add(_btnToggleGuard);
+            _btnLockSmart = new Button();
+            _btnLockSmart.Location = new Point(18, 134);
+            _btnLockSmart.Size = new Size(184, 38);
+            UiTheme.StylePrimaryButton(_btnLockSmart);
+            _btnLockSmart.Click += (s, e) =>
+            {
+                if (_controller.IsLocked) _controller.RequestInteractiveUnlock();
+                else _controller.LockAutoUnlockReady();
+                UpdateLiveView();
+            };
+            card.Controls.Add(_btnLockSmart);
 
             _btnVeilNow = new Button();
-            _btnVeilNow.Text = I18n.T("手工持久锁", "Manual Lock");
+            _btnVeilNow.Text = I18n.T("下班持久锁(UU)", "Remote Lock");
             UiTheme.StyleSecondaryButton(_btnVeilNow);
             _btnVeilNow.Location = new Point(212, 134);
             _btnVeilNow.Size = new Size(122, 38);
@@ -4252,8 +4395,8 @@ namespace NearVeil
             card.Controls.Add(_btnPinQuick);
 
             Label lblFootHint = new Label();
-            lblFootHint.Text = I18n.T("手工持久锁：不自动解锁 · 兼容 UU 远程穿透  |  Ctrl+Alt+Shift+U 解锁", "Manual Lock: No auto-unlock · Remote desktop ready  |  Ctrl+Alt+Shift+U");
-            lblFootHint.Font = UiTheme.FontUi(8.3f, FontStyle.Regular);
+            lblFootHint.Text = I18n.T("离开按 Win+Alt+L 秒锁不断 AI · 回来靠近自动解 / 同屏输 PIN 解", "Win+Alt+L to veil (AI keeps running) · Auto-unlocks on return or inline PIN");
+            lblFootHint.Font = UiTheme.FontUi(8.2f, FontStyle.Regular);
             lblFootHint.ForeColor = UiTheme.TextMuted;
             lblFootHint.Location = new Point(18, 192);
             lblFootHint.AutoSize = true;
@@ -4275,7 +4418,7 @@ namespace NearVeil
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            _advPanel = UiTheme.CreateCard(20, 342, 440, 418);
+            _advPanel = UiTheme.CreateCard(20, 342, 440, 448);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
@@ -4371,6 +4514,14 @@ namespace NearVeil
             AddCompactNum(p, I18n.T("探测间隔(s):", "Probe(s):"), 226, y, 3, 30, out _numProbeInterval);
 
             y += 30;
+
+            _chkAutoLockOnLeave = new CheckBox();
+            _chkAutoLockOnLeave.Text = I18n.T("启用自动离开锁屏（可选，2.4GHz 蓝牙易抖动）", "Enable auto-lock on leave (optional, BLE may jitter)");
+            _chkAutoLockOnLeave.Location = new Point(14, y);
+            _chkAutoLockOnLeave.AutoSize = true;
+            p.Controls.Add(_chkAutoLockOnLeave);
+
+            y += 28;
 
             _chkKeepSysAwake = new CheckBox();
             _chkKeepSysAwake.Text = I18n.T("防止睡眠", "Keep Awake");
@@ -4496,6 +4647,7 @@ namespace NearVeil
             _numOpacity.Value = Clamp(c.OpacityPercent, 60, 100);
             _numLockRssi.Value = Clamp(c.LockRssi, -100, -40);
             _numUnlockRssi.Value = Clamp(c.UnlockRssi, -95, -30);
+            _chkAutoLockOnLeave.Checked = c.AutoLockOnLeave;
             _chkKeepSysAwake.Checked = c.KeepSystemAwake;
             _chkKeepDispAwake.Checked = c.KeepDisplayAwake;
             _chkRemotePass.Checked = c.RemoteCapturePassthrough;
@@ -4556,6 +4708,7 @@ namespace NearVeil
                 c.UnlockRssi = Math.Min(-30, c.LockRssi + 6);
                 _numUnlockRssi.Value = c.UnlockRssi;
             }
+            c.AutoLockOnLeave = _chkAutoLockOnLeave.Checked;
             c.KeepSystemAwake = _chkKeepSysAwake.Checked;
             c.KeepDisplayAwake = _chkKeepDispAwake.Checked;
             c.RemoteCapturePassthrough = _chkRemotePass.Checked;
@@ -4595,6 +4748,7 @@ namespace NearVeil
 
                 TextBox tb = new TextBox();
                 tb.PasswordChar = '●';
+                tb.ImeMode = ImeMode.Disable;
                 tb.Location = new Point(16, 44);
                 tb.Size = new Size(290, 26);
                 dlg.Controls.Add(tb);
@@ -4635,8 +4789,16 @@ namespace NearVeil
             }
             else if (_controller.Config.MonitoringEnabled)
             {
-                _lblStatusPill.Text = I18n.T("● 自动守护中", "● Guarding");
-                _lblStatusPill.ForeColor = UiTheme.StatusGreen;
+                if (_controller.Config.AutoLockOnLeave)
+                {
+                    _lblStatusPill.Text = I18n.T("● 守护中（自动锁+解）", "● Guarding (Auto)");
+                    _lblStatusPill.ForeColor = UiTheme.StatusGreen;
+                }
+                else
+                {
+                    _lblStatusPill.Text = I18n.T("● 就绪（手动锁+靠近解）", "● Ready (Manual Lock)");
+                    _lblStatusPill.ForeColor = UiTheme.StatusGreen;
+                }
             }
             else
             {
@@ -4648,20 +4810,18 @@ namespace NearVeil
             _lblSignalDetail.Text = _controller.LastStateMessage;
             _lblLastLock.Text = _controller.GetLastLockSummaryText();
 
-            if (_controller.Config.MonitoringEnabled)
+            if (_controller.IsLocked)
             {
-                _btnToggleGuard.Text = I18n.T("自动守护：已开启", "Auto-Guard: ON");
-                _btnToggleGuard.BackColor = UiTheme.StatusGreen;
+                _btnLockSmart.Text = I18n.T("🔓 同屏解锁", "🔓 Unlock Inline");
+                _btnLockSmart.BackColor = UiTheme.StatusGreen;
+                _btnVeilNow.Text = I18n.T("解除锁屏", "Unlock Now");
             }
             else
             {
-                _btnToggleGuard.Text = I18n.T("开启自动守护", "Enable Auto-Guard");
-                _btnToggleGuard.BackColor = UiTheme.AccentBlue;
+                _btnLockSmart.Text = I18n.T("🔒 一键锁屏 (Win+Alt+L)", "🔒 Lock (Win+Alt+L)");
+                _btnLockSmart.BackColor = UiTheme.AccentBlue;
+                _btnVeilNow.Text = I18n.T("下班持久锁(UU)", "Remote Lock");
             }
-
-            _btnVeilNow.Text = _controller.IsLocked
-                ? I18n.T("解除手工锁", "Unlock Now")
-                : I18n.T("手工持久锁", "Manual Lock");
 
             _btnPinQuick.Text = string.IsNullOrEmpty(_controller.Config.PinHash)
                 ? I18n.T("设 PIN", "Set PIN")

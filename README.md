@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6.svg)](#quick-start)
-[![Binary Size](https://img.shields.io/badge/Size-~155%20KB-22C55E.svg)](#why-nearveil)
+[![Binary Size](https://img.shields.io/badge/Size-~165%20KB-22C55E.svg)](#why-nearveil)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero-6366F1.svg)](#build-from-source)
 [![Release](https://img.shields.io/github/v/release/yinrong0793-svg/NearVeil?color=2563EB)](https://github.com/yinrong0793-svg/NearVeil/releases)
 
@@ -18,24 +18,25 @@
 
 ## What Is NearVeil?
 
-**NearVeil automatically hides your Windows screen when your phone walks away and unlocks it when you return — without triggering `Win+L` (`LockWorkStation`) or pausing background & GUI automation.**
+**NearVeil is the drop-in `Win+L` replacement for AI agents & automation on Windows: press `Win+Alt+L` to hide your screen immediately without pausing background or GUI tasks, then walk back and let your phone auto-unlock it (with same-window inline PIN fallback).**
 
-Standard Windows Dynamic Lock switches to the Secure Desktop (`WinSta0\Winlogon`). The moment it locks, headed browser automation (Playwright/Selenium), vision-based AI coding agents, RPA bots, and screenshot workflows freeze or fail. Worse, Windows Dynamic Lock never unlocks automatically when you sit back down.
+Standard `Win+L` and Windows Dynamic Lock switch to the Secure Desktop (`WinSta0\Winlogon`). The moment it locks, headed browser automation (Playwright/Selenium), vision-based AI coding agents, RPA bots, and screenshot workflows freeze or fail. Worse, Bluetooth auto-lock alone fluctuates wildly indoors and triggers annoying false locks right while you are sitting at your desk.
 
-NearVeil replaces hard lock screens with a lightweight, multi-monitor **privacy veil** while keeping your interactive desktop session 100% alive.
+NearVeil builds a reliable, zero-false-lock habit: **lock intentionally when you leave (`Win+Alt+L`, just like `Win+L`), and enjoy effortless proximity auto-unlock on return** — all while keeping your interactive desktop session 100% alive.
 
 ---
 
 ## Why NearVeil?
 
-| Feature | Windows Dynamic Lock | Paid Remote Unlock Apps | **NearVeil** |
+| Feature | Windows Dynamic Lock | Paid Remote Unlock Apps | **NearVeil v2.0** |
 | :--- | :---: | :---: | :---: |
-| Auto-hide screen when phone leaves | Yes | Usually requires Dynamic Lock | **Yes** |
-| Auto-unlock when phone returns | **No** | Paid subscription (~$30/yr) | **Yes (Free)** |
+| Instant zero-false-lock veil when leaving (`Win+Alt+L`) | No (waits on flaky BT) | Usually requires OS lock | **Yes (0s, 0 false locks)** |
+| Auto-unlock when phone returns | **No** | Paid subscription (~$30/yr) | **Yes (Leave-Armed, Free)** |
+| Same-window inline PIN fallback (if BLE sleeps/dies) | OS password | Separate login hook | **Yes (Anti-leak `WH_KEYBOARD_LL`)** |
 | Keeps headed browser / GUI / AI agents running | **No** (Secure Desktop blocks GUI) | **No** (real OS lock) | **Yes** |
 | Works without installing any phone app | Yes | No (mobile app + login plugin) | **Yes (iPhone & Android)** |
 | Modifies Windows Credential Provider | No | Yes (system login hook) | **No** |
-| Binary size & runtime | Built-in | 50–150 MB + background service | **~155 KB native C# (0 deps)** |
+| Binary size & runtime | Built-in | 50–150 MB + background service | **~165 KB native C# (0 deps)** |
 
 ---
 
@@ -81,15 +82,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## How Detection, Anti-False-Lock, Multi-Signal Fusion & Remote Lock Work
+## How v2.0 Works: One-Key Lock + Leave-Armed Auto-Unlock + Same-Window PIN
 
-1. **v1.4 Anti-False-Lock BLE Engine (600ms Burst Coalescing + Active-Input Guard + 2-Strike GATT):** Collapses Active-scan `ScanResponse` 1ms duplicates and takes the peak across BLE channels 37/38/39 inside each 600ms burst to reject indoor multipath fades. Never triggers false locks while you are actively typing/mousing (`GetLastInputInfo`), requires 2 consecutive 9s `BLE-GATT` probe misses before declaring a screen-off Android/Xiaomi phone offline, and records full audit trails to `telemetry.csv`.
-2. **Optional Local Offline Camera Face Fusion (Zero Cloud, Zero Disk Writes):** Built-in Windows WinRT `FaceDetector` (disabled by default; opt-in via tray or Advanced Settings as **On-Demand** with LED off during normal work, or **Continuous** every 2.5s). Eliminates 2.4 GHz 50 cm vs 100 cm RSSI overlap while still **requiring paired phone Bluetooth to unlock** (never face-only unlock).
-3. **4-Layer PIN Focus & Anti-Keystroke-Leak Guard:** Forces foreground focus onto the PIN input (`AttachThreadInput` + `ImeMode.Disable` + visual focus border) and activates a low-level `WH_KEYBOARD_LL` guard during local locks that swallows stray physical keystrokes whenever foreground focus is not NearVeil (so passwords can never leak into a hidden chat window), while passing `LLKHF_INJECTED` synthetic events so background AI/GUI automation keeps running uninterrupted.
-4. **Manual Persistent Lock (After-Work + Remote Desktop Passthrough):** Click **Manual Lock** (or `Ctrl+Alt+Shift+L`) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to anyone standing by your monitor — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly!
-5. **2-Step Dual-Point Calibration, Room / Far Range & LAN Wi-Fi Ping Modes:** Switchable anytime in collapsed Advanced Settings.
+1. **Manual-Lock-First Habit (Default, Zero Desk False Locks):** Press **`Win+Alt+L`** (or click the main button / tray item) as you stand up — just like `Win+L`, except your screen veils instantly in **0 seconds** without stopping AI agents, Playwright/Selenium, or builds. No more random false locks while sitting at your desk.
+2. **Leave-Armed Proximity Auto-Unlock:** After you lock manually, NearVeil waits until your phone actually moves away or goes quiet once before arming auto-unlock (so it never bounces open while you're still grabbing your mug). When you walk back to your desk, your phone auto-unlocks in **<1s** using dual-path RSSI detection.
+3. **100% Same-Window Inline PIN Fallback & 4-Layer Focus Shield:** Because phone Bluetooth can occasionally sleep or run out of battery, the **same lock screen window** always hosts an inline PIN box (no popup dialogs that lose focus). It forces foreground focus (`AttachThreadInput` + `ImeMode.Disable` + blue/amber focus ring) and runs a `WH_KEYBOARD_LL` physical-keystroke guard that prevents stray passwords from leaking into hidden chat windows — while allowing `LLKHF_INJECTED` events so background AI/GUI automation keeps running uninterrupted.
+4. **After-Work Persistent Lock (Remote Desktop Passthrough):** Press **`Win+Alt+Shift+L`** (or click **Remote Lock**) when leaving for hours. Proximity auto-unlock is completely disabled, while **`WDA_EXCLUDEFROMCAPTURE`** + click-through keeps the opaque lock screen visible to bystanders — yet lets **UU Remote / ToDesk / Sunlogin / Parsec / AI vision tools** view and operate your real desktop cleanly! Press **`Win+Alt+U`** anytime to reveal the inline PIN box inside the same curtain.
+5. **Opt-In Auto-Leave Lock & Offline Camera Fusion (Advanced Settings):** Hands-free automatic walk-away locking (`AutoLockOnLeave`) and local offline WinRT `FaceDetector` fusion (`On-Demand` / `Continuous`, zero cloud, zero disk writes) remain available as optional toggles in collapsed Advanced Settings.
 
-> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±10–25 dBm on a stationary desk due to channel fading and body shielding, so an exact 50 cm cutoff via pure Bluetooth alone is physically impossible without UWB/NFC. For tight 50 cm accuracy, pair Bluetooth with the built-in **On-Demand Local Camera Face Fusion** (BLE + keyboard/mouse + offline WinRT `FaceDetector`).
+> **Honest physics note on Bluetooth distance:** Standard 2.4 GHz BLE RSSI naturally fluctuates ±10–25 dBm on a stationary desk due to channel fading and body shielding. That is why NearVeil v2.0 defaults to **intentional `Win+Alt+L` lock + Leave-Armed auto-unlock** for 100% daily reliability, while keeping optional auto-leave lock & offline camera fusion in Advanced Settings for users who want hands-free locking.
 
 ---
 
@@ -108,8 +109,10 @@ Yes. Use NearVeil's **Manual Lock** mode: the curtain uses Windows' `SetWindowDi
 Android/HyperOS throttles BLE advertisements into 10–25s idle bursts when the screen turns off. NearVeil v1.2+ detects active PC input, checks `BLE-GATT` liveness before locking on silence, and measures your phone's real idle gap during **Calibrate Distance** (30–60s).
 
 ### Hotkeys
-- `Ctrl + Alt + Shift + L` — Veil screen immediately
-- `Ctrl + Alt + Shift + U` — Unveil immediately (or focus PIN input if an emergency PIN is configured)
+- `Win + Alt + L` — Lock screen immediately (auto-unlock arms once you leave with your phone)
+- `Win + Alt + U` — Focus / reveal same-window inline PIN unlock (works in both smart & remote lock modes)
+- `Win + Alt + Shift + L` — After-work Persistent Lock (auto-unlock OFF, UU Remote / ToDesk passthrough ON)
+- `Ctrl + Alt + Shift + L` / `U` — Legacy compatibility aliases
 
 ---
 
