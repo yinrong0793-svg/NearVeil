@@ -24,6 +24,10 @@ jobs:
           "$hash  NearVeil.exe" | Out-File -Encoding ascii .\dist\SHA256SUMS.txt
           Get-Content .\dist\SHA256SUMS.txt
 
+      - name: Run automated verification gates (invariants, PII, Win32, state machine)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:

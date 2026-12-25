@@ -63,6 +63,9 @@ namespace NearVeil
         public string LastLockAt { get; set; }
         public string LastUnlockAt { get; set; }
         public int LastLockDurationSec { get; set; }
+        public string PersistedLockMode { get; set; } // "None", "Smart", "PersistentRemote", "PersistentLocal"
+        public bool PersistedLockArmed { get; set; }
+        public string PersistedLockSinceIso { get; set; }
 
         public AppConfig()
         {
@@ -98,6 +101,9 @@ namespace NearVeil
             LastLockAt = "";
             LastUnlockAt = "";
             LastLockDurationSec = 0;
+            PersistedLockMode = "None";
+            PersistedLockArmed = false;
+            PersistedLockSinceIso = "";
         }
     }
 
@@ -1375,6 +1381,7 @@ namespace NearVeil
                 _pinWrap.Controls.Add(_txtPin);
 
                 _btnUnlock = new Button();
+                _btnUnlock.TabStop = false;
                 _btnUnlock.Text = I18n.T("解锁", "Unlock");
                 UiTheme.StylePrimaryButton(_btnUnlock);
                 _btnUnlock.Bounds = new Rectangle(startX + 204, 312, 92, 36);
@@ -1384,6 +1391,7 @@ namespace NearVeil
                 if (_remoteClickThrough)
                 {
                     _btnCancelInline = new Button();
+                    _btnCancelInline.TabStop = false;
                     _btnCancelInline.Text = I18n.T("返回穿透", "Back");
                     UiTheme.StyleSecondaryButton(_btnCancelInline);
                     _btnCancelInline.Bounds = new Rectangle(startX + 304, 312, 84, 36);
@@ -1394,6 +1402,7 @@ namespace NearVeil
             else
             {
                 _btnUnlock = new Button();
+                _btnUnlock.TabStop = false;
                 _btnUnlock.Text = I18n.T("手动解锁（蓝牙失效兜底）", "Unlock Manually");
                 UiTheme.StylePrimaryButton(_btnUnlock);
                 _btnUnlock.Bounds = new Rectangle(150, 312, 240, 36);
@@ -1466,9 +1475,22 @@ namespace NearVeil
             _controller.Unlock(I18n.T("手动解锁", "Manual unlock"), true);
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_isPrimary && _inlinePinActive && _txtPin != null && !_txtPin.Focused && keyData != Keys.Escape)
+            {
+                FocusPinBox();
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         private void OnUiTick(object sender, EventArgs e)
         {
             UpdateStatus();
+            if (_isPrimary && _inlinePinActive && !IsDisposed && Visible && NativeMethods.GetForegroundWindow() != Handle)
+            {
+                FocusPinBox();
+            }
             UpdateFocusVisual();
             if (!IsDisposed && Visible)
             {
@@ -1630,6 +1652,7 @@ namespace NearVeil
         private IntPtr _kbHookHandle = IntPtr.Zero;
         private NativeMethods.LowLevelKeyboardProc _kbHookProc;
         private volatile bool _inlinePinGuardActive = false;
+        private IntPtr _primaryCurtainHandle = IntPtr.Zero;
         private DateTime _lastRefocusPostAt = DateTime.MinValue;
         private readonly CameraPresenceVerifier _cameraVerifier = new CameraPresenceVerifier();
         private bool _camCheckInFlight = false;
@@ -1685,6 +1708,51 @@ namespace NearVeil
                     "● Ready · mode={0} · phone={1} · unlock>={2} / leave<{3} dBm"),
                     modeLabel, GetTargetDisplay(), Config.UnlockRssi, Config.LockRssi));
             }
+            if (!string.IsNullOrEmpty(Config.PersistedLockMode) && Config.PersistedLockMode != "None")
+            {
+                _uiContext.Post(_ => ResumePersistedLock(), null);
+            }
+        }
+
+        private void ResumePersistedLock()
+        {
+            if (_disposed || IsLocked) return;
+            string mode = Config.PersistedLockMode ?? "None";
+            if (mode == "None") return;
+
+            DateTime since = DateTime.Now;
+            if (!string.IsNullOrEmpty(Config.PersistedLockSinceIso))
+            {
+                DateTime parsed;
+                if (DateTime.TryParse(Config.PersistedLockSinceIso, null, DateTimeStyles.RoundtripKind, out parsed))
+                    since = parsed;
+            }
+            _lockedAt = since;
+            _arriveStartedAt = DateTime.MinValue;
+            _manualLockHoldUntil = DateTime.MinValue;
+            _awayStartedAt = DateTime.MinValue;
+            _awayLoggedForCurrentEpisode = false;
+            AllowCurtainClose = false;
+            IsLocked = true;
+
+            if (mode == "PersistentRemote" || mode == "PersistentLocal")
+            {
+                IsManualPersistentLock = true;
+                IsRemoteClickThrough = (mode == "PersistentRemote");
+                IsAutoUnlockArmed = false;
+                LogTelemetry("LOCK_RESUMED", _lastRawRssi, EffectiveRssi, 0, 0, NativeMethods.GetUserIdleSeconds(), "mode=" + mode);
+                Log(I18n.T("🔒 进程重启自动续锁（下班持久锁）", "🔒 Resumed persistent lock after restart"));
+            }
+            else
+            {
+                IsManualPersistentLock = false;
+                IsRemoteClickThrough = false;
+                IsAutoUnlockArmed = Config.PersistedLockArmed;
+                LogTelemetry("LOCK_RESUMED", _lastRawRssi, EffectiveRssi, 0, 0, NativeMethods.GetUserIdleSeconds(), "mode=Smart;armed=" + IsAutoUnlockArmed);
+                Log(string.Format(I18n.T("🔒 进程重启自动续锁（离座武装={0}）", "🔒 Resumed smart lock after restart (armed={0})"), IsAutoUnlockArmed));
+            }
+            ShowCurtains();
+            UpdateTrayUi();
         }
 
         public string GetTargetDisplay()
@@ -1776,6 +1844,7 @@ namespace NearVeil
                         if (string.IsNullOrEmpty(Config.Language)) Config.Language = "auto";
                         if (string.IsNullOrEmpty(Config.Mode)) Config.Mode = "Hybrid";
                         if (string.IsNullOrEmpty(Config.CameraAssistMode)) Config.CameraAssistMode = "Off";
+                        if (string.IsNullOrEmpty(Config.PersistedLockMode)) Config.PersistedLockMode = "None";
                         if (string.IsNullOrEmpty(Config.DistancePreset))
                         {
                             Config.DistancePreset = "Desk";
@@ -2887,6 +2956,8 @@ namespace NearVeil
                     {
                         IsAutoUnlockArmed = true;
                         _arriveStartedAt = DateTime.MinValue;
+                        Config.PersistedLockArmed = true;
+                        SaveConfig();
                         LogTelemetry("AUTO_UNLOCK_ARMED", _lastBurstRssi, rssi, 0, sinceBle, userIdleSec, leftWeak ? "weak_signal" : "ble_quiet");
                         Log(I18n.T("● 已检测到离开，靠近自动解锁已激活（也可随时同屏输 PIN）", "● Departure detected — proximity auto-unlock armed (or enter PIN here)"));
                     }
@@ -3133,6 +3204,9 @@ namespace NearVeil
             ResetCusum();
 
             Config.LastLockAt = _lockedAt.ToString("HH:mm:ss");
+            Config.PersistedLockMode = "Smart";
+            Config.PersistedLockArmed = false;
+            Config.PersistedLockSinceIso = _lockedAt.ToString("o");
             SaveConfig();
 
             LogTelemetry("LOCK_MANUAL_SMART", _lastRawRssi, EffectiveRssi, 0, 0, NativeMethods.GetUserIdleSeconds(), "leave_armed=pending");
@@ -3153,6 +3227,9 @@ namespace NearVeil
             _arriveStartedAt = DateTime.MinValue;
 
             Config.LastLockAt = _lockedAt.ToString("HH:mm:ss");
+            Config.PersistedLockMode = enableRemoteClickThrough ? "PersistentRemote" : "PersistentLocal";
+            Config.PersistedLockArmed = false;
+            Config.PersistedLockSinceIso = _lockedAt.ToString("o");
             SaveConfig();
 
             Log(enableRemoteClickThrough
@@ -3175,6 +3252,9 @@ namespace NearVeil
             if (isManual) _manualLockHoldUntil = DateTime.Now.AddSeconds(10);
 
             Config.LastLockAt = _lockedAt.ToString("HH:mm:ss");
+            Config.PersistedLockMode = "Smart";
+            Config.PersistedLockArmed = !isManual;
+            Config.PersistedLockSinceIso = _lockedAt.ToString("o");
             SaveConfig();
 
             Log(string.Format(I18n.T("🔒 已锁屏 · {0}", "🔒 Veiled · {0}"), reason));
@@ -3234,12 +3314,26 @@ namespace NearVeil
             int durSec = _lockedAt == DateTime.MinValue ? 0 : Math.Max(0, (int)(DateTime.Now - _lockedAt).TotalSeconds);
             Config.LastUnlockAt = DateTime.Now.ToString("HH:mm:ss");
             Config.LastLockDurationSec = durSec;
+            Config.PersistedLockMode = "None";
+            Config.PersistedLockArmed = false;
+            Config.PersistedLockSinceIso = "";
             SaveConfig();
 
             Log(string.Format(I18n.T("🔓 已解锁 · {0}（本次共锁屏 {1}）", "🔓 Unveiled · {0} (veiled for {1})"),
                 reason, I18n.FormatDuration(durSec)));
             CloseCurtains();
             UpdateTrayUi();
+            if (_trayIcon != null && durSec >= 3 && !reason.Contains("退出") && !reason.Contains("Exit"))
+            {
+                try
+                {
+                    _trayIcon.ShowBalloonTip(2500,
+                        I18n.T("NearVeil · 已解锁", "NearVeil · Unlocked"),
+                        string.Format(I18n.T("本次已锁屏 {0}（{1}）", "Veiled for {0} ({1})"), I18n.FormatDuration(durSec), reason),
+                        ToolTipIcon.Info);
+                }
+                catch { }
+            }
         }
 
         private void ShowOrUpdatePreDims(string message)
@@ -3331,9 +3425,9 @@ namespace NearVeil
 
                             if (!isModifier && !isEmergencyLegacy && !isEmergencyWinAlt)
                             {
-                                // If foreground window is NOT NearVeil (e.g. a hidden chat window behind the curtain!),
-                                // swallow physical keystrokes and pull focus back to our same-window PIN box!
-                                if (!NativeMethods.IsForegroundOwnedByProcess(_currentPid))
+                                // Exact-HWND focus lock: if foreground window is NOT our primary lock curtain
+                                // (blocks hidden chat windows AND even MainForm in the same process), swallow physical keystrokes!
+                                if (_primaryCurtainHandle == IntPtr.Zero || NativeMethods.GetForegroundWindow() != _primaryCurtainHandle)
                                 {
                                     DateTime now = DateTime.Now;
                                     if ((now - _lastRefocusPostAt).TotalMilliseconds >= 150)
@@ -3380,6 +3474,7 @@ namespace NearVeil
             if (primaryForm != null)
             {
                 primaryForm.Show();
+                _primaryCurtainHandle = primaryForm.Handle;
                 if (!IsRemoteClickThrough) primaryForm.FocusPinBox();
             }
             if (!IsRemoteClickThrough) InstallKeyboardGuard();
@@ -3387,6 +3482,7 @@ namespace NearVeil
 
         private void CloseCurtains()
         {
+            _primaryCurtainHandle = IntPtr.Zero;
             UninstallKeyboardGuard();
             AllowCurtainClose = true;
             foreach (LockCurtainForm f in _curtains) { try { f.Close(); f.Dispose(); } catch { } }
