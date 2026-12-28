@@ -19,7 +19,7 @@
     <circle cx="22" cy="21" r="6" fill="#22C55E"/>
     <text x="58" y="31" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="34" font-weight="700" fill="#F8FAFC">NearVeil</text>
     <rect x="218" y="8" width="210" height="28" rx="14" fill="#172554" stroke="#1D4ED8" stroke-width="1"/>
-    <text x="323" y="27" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#93C5FD">~165 KB · Zero Dependencies</text>
+    <text x="323" y="27" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#93C5FD">~170 KB · Zero Dependencies</text>
     <text x="0" y="72" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#94A3B8">Keep AI agents running &amp; remote-control AI privately on Windows — Win+Alt+L instant veil, phone Bluetooth auto-unlock.</text>
   </g>
 
@@ -50,6 +50,6 @@
     <text x="20" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Claude Code, Cursor, Antigravity &amp; Playwright run uninterrupted</text>
     <text x="20" y="138" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Win+Alt+L instant veil  |  Walk back → phone auto-unlock</text>
     <text x="20" y="166" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Remote-control AI via UU / ToDesk while onlookers see veil</text>
-    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#93C5FD">✓  ~165 KB native C# · No phone app · No Electron · No admin</text>
+    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#93C5FD">✓  ~170 KB native C# · 1-line local csc.exe build · Zero SmartScreen</text>
   </g>
 </svg>

@@ -1,16 +1,21 @@
 <div align="center">
 
-<img src="assets/hero-banner.svg" alt="NearVeil 架构对比" width="100%" />
+<h1>NearVeil</h1>
 
-<br />
+<p><b>让 AI 持续工作 · 下班远程控 AI 防窥的 Windows 锁屏工具</b><br />
+<sub>离座按 <code>Win+Alt+L</code> 0 秒黑屏 + 物理防误触护盾 · AI Agent 与远控全程不断线 · 回来手机蓝牙自动解锁</sub></p>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6.svg)](#快速开始)
-[![Binary Size](https://img.shields.io/badge/体积-~165%20KB-22C55E.svg)](#为什么需要-nearveil)
-[![Dependencies](https://img.shields.io/badge/外部依赖-零依赖-6366F1.svg)](#源码-2-秒本地编译)
+[![Binary Size](https://img.shields.io/badge/体积-~170%20KB-22C55E.svg)](#核心对比)
+[![Dependencies](https://img.shields.io/badge/外部依赖-零依赖-6366F1.svg)](#快速开始)
 [![Release](https://img.shields.io/github/v/release/yinrong0793-svg/NearVeil?color=2563EB)](https://github.com/yinrong0793-svg/NearVeil/releases)
 
 [English](README.md) | **简体中文**
+
+<br />
+
+<img src="assets/demo.gif" alt="NearVeil 10秒核心交互演示" width="100%" />
 
 </div>
 
@@ -28,15 +33,18 @@ NearVeil v2.0 建立更可靠的日常习惯：**离开顺手按 `Win+Alt+L` 秒
 
 ## 核心对比
 
-| 能力 | Windows 自带动态锁 | 付费手机解锁软件 | **NearVeil v2.0** |
+| 能力 | Windows 自带动态锁 | 付费手机解锁软件 | **NearVeil v2.1** |
 | :--- | :---: | :---: | :---: |
 | 离开一键秒锁（`Win+Alt+L` · 零误锁） | 不支持（靠蓝牙抖动判离） | 通常需真锁屏 | **支持（0 秒安心锁）** |
 | 手机靠近自动解锁 | **不支持** | 需付费订阅（约 $30/年） | **支持（离座武装 · 免费）** |
+| 物理防误触护盾（拦 `Alt+Tab`/误点，放行 AI 输入） | 真锁屏 | 真锁屏 | **支持（`WH_KEYBOARD_LL` + `WH_MOUSE_LL`）** |
 | 同屏内联应急 PIN（蓝牙失效兜底） | 系统密码 | 独立登录组件 | **支持（防后台漏密）** |
 | 不中断有头浏览器 / GUI / AI Agent | **否**（切入安全桌面会卡死） | **否**（真锁屏） | **是（桌面会话全程活跃）** |
 | 手机端零安装 App | 支持 | 需装 App + 登录组件 | **支持（iPhone / Android 通用）** |
 | 不修改 Windows 登录组件 | 是 | 否（注入 Credential Provider） | **是（零系统侵入）** |
-| 体积与依赖 | 系统自带 | 50~150 MB | **单文件 ~165 KB（零依赖）** |
+| 体积与零 SmartScreen 本地编译 | 系统自带 | 50~150 MB | **单文件 ~170 KB（1 行 `csc.exe` 源码编译）** |
+
+<p align="center"><img src="assets/hero-banner.svg" alt="NearVeil 架构对比" width="100%" /></p>
 
 ---
 
@@ -54,27 +62,32 @@ NearVeil v2.0 建立更可靠的日常习惯：**离开顺手按 `Win+Alt+L` 秒
 
 ## 快速开始
 
-### 方式一：直接下载发布版（推荐）
-1. 前往 [Releases 页面](https://github.com/yinrong0793-svg/NearVeil/releases/latest) 下载 `NearVeil.exe`（由 GitHub Actions 公开源码自动构建，附带 `SHA256SUMS.txt` 校验）。
-2. 双击运行，按 3 步向导完成手机配对、信号测试和可选应急 PIN 设置即可。
+### 方式一：1 行命令本地源码编译安装（推荐 · 无 SmartScreen 蓝屏拦截 · 零依赖）
+每台 Windows 10/11 都内置微软 `.NET Framework` 编译器 `csc.exe`。下面这行命令直接拉取可审阅的单文件 `src/NearVeil.cs`，**在你本机 2 秒编出可执行文件**（无需下载未签名 `.exe`，无需安装 Visual Studio 或 .NET SDK）：
 
-### 方式二：2 秒源码自编译（无需安装 Visual Studio / .NET SDK）
-每台 Windows 10/11 都内置 `.NET Framework` 编译器 `csc.exe`，可直接审阅 `src/NearVeil.cs` 后本地编译安装：
+```powershell
+irm https://raw.githubusercontent.com/yinrong0793-svg/NearVeil/main/install.ps1 | iex
+```
 
+### 方式二：克隆源码审阅后本地编译
 ```powershell
 git clone https://github.com/yinrong0793-svg/NearVeil.git
 cd NearVeil
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
+### 方式三：直接下载发布版 `.exe`
+前往 [Releases 页面](https://github.com/yinrong0793-svg/NearVeil/releases/latest) 下载 `NearVeil.exe`（由 GitHub Actions 公开构建并附带 `SHA256SUMS.txt` 校验）。
+
 ---
 
-## 核心能力：v2.0 手动秒锁 + 离座武装自动解锁 + 同屏防漏密 PIN
+## 核心能力：v2.1 手动秒锁 + 物理防误触护盾 + 离座武装自动解锁
 
 - **默认「手动秒锁 + 靠近自动解锁」（零工位误锁）**：起身按 **`Win+Alt+L`**（或点主按钮/托盘第一项）**0 秒立刻黑屏**，不断任何 AI / 自动化任务；彻底消除坐工位时因小米息屏或 2.4GHz 信号跳水导致的误锁。
+- **物理防误触护盾（拦旁人误碰 · 放行 AI 注入输入）**：智能锁屏期间自动开启 `WH_KEYBOARD_LL` + `WH_MOUSE_LL` 双低级钩子，拦截旁人或宠物误碰 `Alt+Tab`、`Alt+Esc`、`Alt+F4`、`Ctrl+Esc`、`Win+D/M/E/R/Tab` 及 PIN 卡片外的物理鼠标点击/滚轮；同时 **100% 放行 `LLKHF_INJECTED` / `LLMHF_INJECTED` 自动化注入输入**，确保 Claude Code / Playwright / RPA 继续流畅运行（`Win+L` 与 `Ctrl+Alt+Del` 不受影响）。
 - **离座武装防弹回（Leave-Armed）**：手动锁屏时手机还在桌上，系统会先等到手机真正信号变弱或静默离开一次，才激活「回来靠近自动解锁」，绝不会刚锁上就自己解开。
-- **100% 同窗口内联 PIN + 4 层防泄密焦点护盾**：**彻底移除独立弹窗**，所有锁屏模式（含 UU 远程持久锁）均在锁幕**同窗口内**输入应急 PIN，蓝牙息屏/没电随时手工秒解。底层 `WH_KEYBOARD_LL` 拦截非本窗口物理按键（防密码误发到后台聊天窗口），同时按 `LLKHF_INJECTED` 放行脚本注入按键，不中断后台 AI 与 GUI 自动化。
-- **下班持久锁（兼容 UU 远程 / ToDesk / 向日葵）**：按 **`Win+Alt+Shift+L`** 或点 **「下班持久锁(UU)」** 后完全禁用自动解锁，同时启用 **`WDA_EXCLUDEFROMCAPTURE`** + 点击穿透，旁人只见黑屏锁幕，远控软件正常操作真实桌面；本地按 **`Win+Alt+U`** 直接在同屏呼出 PIN 解锁（`Esc` 返回穿透）。
+- **100% 同窗口内联 PIN + 精确 HWND 焦点护盾**：**彻底移除独立弹窗**，所有锁屏模式（含 UU 远程持久锁）均在锁幕**同窗口内**输入应急 PIN，杜绝密码误发到后台聊天窗口。
+- **下班持久锁（兼容 UU 远程 / ToDesk / 向日葵）**：按 **`Win+Alt+Shift+L`** 或点 **「下班持久锁(UU)」** 后关闭自动解锁并停用鼠标钩子（完美兼容虚拟 HID 远控驱动），启用 **`WDA_EXCLUDEFROMCAPTURE`** + 点击穿透，旁人只见黑屏锁幕，远控软件正常操控 AI；本地按 **`Win+Alt+U`** 直接同屏呼出 PIN 解锁（`Esc` 返回穿透）。
 - **高级设置可选开关**：如需「全自动离开锁屏」或「本地离线 WinRT `FaceDetector` 摄像头人脸融合（默认关闭、零上传不存图）」，可在主界面折叠的「高级设置」中随时开启。
 
 <p align="center">

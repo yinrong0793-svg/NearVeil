@@ -36,7 +36,16 @@ try {
     if ($src -notmatch 'LLKHF_INJECTED') {
         Fail "WH_KEYBOARD_LL guard must pass LLKHF_INJECTED synthetic input"
     }
-    Pass "Exact-HWND anti-keystroke-leak guard + LLKHF_INJECTED automation passthrough"
+    if ($src -notmatch 'WH_MOUSE_LL' -or $src -notmatch 'LLMHF_INJECTED' -or $src -notmatch 'AntiBumpInputShield') {
+        Fail "v2.1 Physical Anti-Bump Shield (WH_MOUSE_LL + LLMHF_INJECTED passthrough + AntiBumpInputShield) missing"
+    }
+    Pass "Exact-HWND + Physical Anti-Bump Shield (WH_KEYBOARD_LL & WH_MOUSE_LL with INJECTED AI passthrough)"
+
+    $installTxt = Get-Content -Path (Join-Path $repoDir 'install.ps1') -Raw -Encoding UTF8
+    if ($installTxt -notmatch 'raw\.githubusercontent\.com/yinrong0793-svg/NearVeil') {
+        Fail "install.ps1 missing standalone 1-line remote source-compile support"
+    }
+    Pass "Standalone 1-line local source-compile installer verified"
 
     if ($src -notmatch 'ResumePersistedLock\(\)' -or $src -notmatch 'Config\.PersistedLockMode = "None"') {
         Fail "Lock-state persistence (PersistedLockMode + ResumePersistedLock) missing"
@@ -96,6 +105,7 @@ using System.Windows.Forms;
 class TestConfig {
     public int ConfigVersion { get; set; }
     public bool AutoLockOnLeave { get; set; }
+    public bool AntiBumpInputShield { get; set; }
     public string PersistedLockMode { get; set; }
     public bool PersistedLockArmed { get; set; }
     public string PersistedLockSinceIso { get; set; }
@@ -123,19 +133,22 @@ class Win32SelfTest {
     [DllImport("user32.dll", SetLastError = true)] static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
     const int WH_KEYBOARD_LL = 13;
+    const int WH_MOUSE_LL = 14;
     const int GWL_EXSTYLE = -20;
     const int WS_EX_TRANSPARENT = 0x00000020;
     const int WS_EX_LAYERED = 0x00080000;
     const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
 
     static IntPtr _hhk = IntPtr.Zero;
+    static IntPtr _hhm = IntPtr.Zero;
     static LowLevelKeyboardProc _proc = (n, w, l) => CallNextHookEx(_hhk, n, w, l);
+    static LowLevelKeyboardProc _mproc = (n, w, l) => CallNextHookEx(_hhm, n, w, l);
 
     [STAThread]
     static int Main(string[] args) {
         bool isCi = args.Length > 0 && args[0] == "true";
 
-        // 1. WH_KEYBOARD_LL install & uninstall
+        // 1. WH_KEYBOARD_LL & WH_MOUSE_LL install & uninstall
         IntPtr hMod = GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName);
         _hhk = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, hMod, 0);
         int hookErr = Marshal.GetLastWin32Error();
@@ -143,12 +156,26 @@ class Win32SelfTest {
             if (isCi) {
                 Console.WriteLine("WARN_CI: WH_KEYBOARD_LL skipped in headless CI (err=" + hookErr + ")");
             } else {
-                Console.WriteLine("ERR: SetWindowsHookEx failed err=" + hookErr);
+                Console.WriteLine("ERR: SetWindowsHookEx(WH_KEYBOARD_LL) failed err=" + hookErr);
                 return 2;
             }
         } else {
-            if (!UnhookWindowsHookEx(_hhk)) { Console.WriteLine("ERR: UnhookWindowsHookEx failed"); return 3; }
+            if (!UnhookWindowsHookEx(_hhk)) { Console.WriteLine("ERR: UnhookWindowsHookEx(KB) failed"); return 3; }
             Console.WriteLine("OK: WH_KEYBOARD_LL install+unhook err=" + hookErr);
+        }
+
+        _hhm = SetWindowsHookEx(WH_MOUSE_LL, _mproc, hMod, 0);
+        int mHookErr = Marshal.GetLastWin32Error();
+        if (_hhm == IntPtr.Zero) {
+            if (isCi) {
+                Console.WriteLine("WARN_CI: WH_MOUSE_LL skipped in headless CI (err=" + mHookErr + ")");
+            } else {
+                Console.WriteLine("ERR: SetWindowsHookEx(WH_MOUSE_LL) failed err=" + mHookErr);
+                return 9;
+            }
+        } else {
+            if (!UnhookWindowsHookEx(_hhm)) { Console.WriteLine("ERR: UnhookWindowsHookEx(MOUSE) failed"); return 10; }
+            Console.WriteLine("OK: WH_MOUSE_LL install+unhook err=" + mHookErr);
         }
 
         // 2. Off-screen window WS_EX_TRANSPARENT toggle + WDA_EXCLUDEFROMCAPTURE
@@ -188,19 +215,20 @@ class Win32SelfTest {
         // 3. JSON persistence round-trip
         JavaScriptSerializer ser = new JavaScriptSerializer();
         TestConfig cfg = new TestConfig {
-            ConfigVersion = 5,
+            ConfigVersion = 6,
             AutoLockOnLeave = false,
+            AntiBumpInputShield = true,
             PersistedLockMode = "Smart",
             PersistedLockArmed = true,
             PersistedLockSinceIso = "2026-12-25T19:00:00.0000000+08:00"
         };
         string json = ser.Serialize(cfg);
         TestConfig back = ser.Deserialize<TestConfig>(json);
-        if (back.ConfigVersion != 5 || back.AutoLockOnLeave || back.PersistedLockMode != "Smart" || !back.PersistedLockArmed) {
+        if (back.ConfigVersion != 6 || back.AutoLockOnLeave || !back.AntiBumpInputShield || back.PersistedLockMode != "Smart" || !back.PersistedLockArmed) {
             Console.WriteLine("ERR: JSON round-trip mismatch");
             return 8;
         }
-        Console.WriteLine("OK: PersistedLockMode JSON round-trip verified");
+        Console.WriteLine("OK: PersistedLockMode & AntiBumpInputShield JSON round-trip verified");
         return 0;
     }
 }

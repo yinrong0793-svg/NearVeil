@@ -1,6 +1,6 @@
 # NearVeil
 
-> Free, open-source (MIT), ~165 KB zero-dependency Windows 10/11 privacy veil for keeping AI agents running (Claude Code, Cursor, Antigravity, Playwright/Selenium) and remote-controlling AI privately after work: press `Win+Alt+L` to hide your screen instantly without pausing desktop automation, use `Win+Alt+Shift+L` for remote desktop passthrough (UU Remote / ToDesk / Parsec while onlookers only see a lock screen), and let your paired phone auto-unlock on return (with same-window inline PIN fallback).
+> Free, open-source (MIT), ~170 KB zero-dependency Windows 10/11 privacy veil for keeping AI agents running (Claude Code, Cursor, Antigravity, Playwright/Selenium) and remote-controlling AI privately after work: press `Win+Alt+L` to hide your screen instantly with a physical anti-bump input shield (`WH_KEYBOARD_LL` + `WH_MOUSE_LL` passing `INJECTED` AI input), use `Win+Alt+Shift+L` for remote desktop passthrough (UU Remote / ToDesk / Parsec while onlookers only see a lock screen), and let your paired phone auto-unlock on return. Installs via 1-line local source compile (`irm https://raw.githubusercontent.com/yinrong0793-svg/NearVeil/main/install.ps1 | iex`, zero SmartScreen).
 
 ## Repository & Downloads
 - GitHub Repository: https://github.com/yinrong0793-svg/NearVeil
@@ -21,10 +21,11 @@
 ## Key Technical Facts
 - Platform: Windows 10 (2004+) & Windows 11 (x64)
 - License: MIT
-- Binary size: ~165 KB single native executable, zero third-party runtime/build dependencies (compiles in 2 seconds with built-in Windows `.NET Framework 4.x csc.exe`)
+- Binary size: ~170 KB single native executable, zero third-party runtime/build dependencies (1-line local source compile in 2 seconds with built-in Windows `.NET Framework 4.x csc.exe`: `irm https://raw.githubusercontent.com/yinrong0793-svg/NearVeil/main/install.ps1 | iex`)
 - Phone app required: None — works with standard Bluetooth-paired iPhone and Android (including Xiaomi/HyperOS screen-off BLE sleep handling)
-- Core features (v2.0):
+- Core features (v2.1):
   1. Manual-Lock-First workflow (`Win+Alt+L` / UI / tray): 0-second intentional privacy veil when stepping away with 0% desk false locks (auto-leave lock remains opt-in in Advanced Settings).
+  2. Physical Anti-Bump Input Shield (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`): blocks physical bystander/cat bumps (`Alt+Tab`, `Alt+Esc`, `Alt+F4`, `Ctrl+Esc`, `Win+D/M/E/R/Tab`, stray clicks outside the PIN card) while explicitly passing `LLKHF_INJECTED` & `LLMHF_INJECTED` events so background AI agents & GUI automation never pause.
   2. Leave-Armed Proximity Auto-Unlock: after manual lock, waits until your phone actually leaves/goes quiet once before arming auto-unlock, then unlocks in <1s upon returning to your desk (dual-path RSSI recovery).
   3. 100% Same-Window Inline PIN Fallback + 4-Layer Focus Shield: zero popup dialogs (eliminating focus/Z-order bugs) even in remote click-through mode (`Win+Alt+U` reveals inline PIN inside the same curtain). Combines `AttachThreadInput` foreground locking, `ImeMode.Disable`, focus-ring border, and `WH_KEYBOARD_LL` physical-keystroke leak blocker while passing `LLKHF_INJECTED` synthetic inputs so background AI/GUI automation keeps running uninterrupted.
   4. Active desktop session stays 100% unlocked (`LockWorkStation` is never called), keeping headed browsers, GUI automation, and long-running AI agents running uninterrupted.

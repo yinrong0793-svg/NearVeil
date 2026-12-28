@@ -30,6 +30,8 @@ using Windows.Storage.Streams;
 [assembly: AssemblyTitle("NearVeil")]
 [assembly: AssemblyDescription("Keep AI Agents Running & Remote-Control AI Privately on Windows — Bluetooth Proximity Privacy Veil")]
 [assembly: AssemblyProduct("NearVeil")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 namespace NearVeil
 {
@@ -61,6 +63,7 @@ namespace NearVeil
         public bool KeepSystemAwake { get; set; }
         public bool KeepDisplayAwake { get; set; }
         public bool RemoteCapturePassthrough { get; set; }
+        public bool AntiBumpInputShield { get; set; }
         public string CameraAssistMode { get; set; } // "Off", "OnDemand", "Continuous"
         public string PinSalt { get; set; }
         public string PinHash { get; set; }
@@ -99,6 +102,7 @@ namespace NearVeil
             KeepSystemAwake = true;
             KeepDisplayAwake = true;
             RemoteCapturePassthrough = true;
+            AntiBumpInputShield = true;
             CameraAssistMode = "Off";
             PinSalt = "";
             PinHash = "";
@@ -257,12 +261,22 @@ namespace NearVeil
         public static extern bool DestroyIcon(IntPtr hIcon);
 
         public const int WH_KEYBOARD_LL = 13;
+        public const int WH_MOUSE_LL = 14;
         public const int WM_KEYDOWN = 0x0100;
         public const int WM_SYSKEYDOWN = 0x0104;
         public const uint LLKHF_INJECTED = 0x00000010;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_MBUTTONDOWN = 0x0207;
+        public const int WM_MOUSEWHEEL = 0x020A;
+        public const int WM_XBUTTONDOWN = 0x020B;
+        public const int WM_MOUSEHWHEEL = 0x020E;
+        public const uint LLMHF_INJECTED = 0x00000001;
+        public const uint LLMHF_LOWER_IL_INJECTED = 0x00000002;
         public const int SW_SHOW = 5;
 
         public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+        public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct KBDLLHOOKSTRUCT
@@ -274,8 +288,28 @@ namespace NearVeil
             public IntPtr dwExtraInfo;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UnhookWindowsHookEx(IntPtr hhk);
@@ -1339,7 +1373,9 @@ namespace NearVeil
             _lblSessionNote.UseMnemonic = false;
             _lblSessionNote.Text = _remoteClickThrough
                 ? I18n.T("● 远程控 AI 已就绪（UU/ToDesk 正常操作桌面，旁人只见锁屏）", "● Remote-control AI ready (remote desktop sees real screen; onlookers see veil)")
-                : I18n.T("● 桌面会话保持活跃 · AI Agent 与后台界面自动化持续运行", "● Desktop session stays active — AI agents & GUI automation keep running");
+                : (_controller.Config.AntiBumpInputShield
+                    ? I18n.T("● AI Agent 与自动化持续运行 · 物理防误触护盾已开启（放行 AI 注入输入）", "● AI agents & GUI bots keep running · Physical anti-bump shield ON (INJECTED passes)")
+                    : I18n.T("● 桌面会话保持活跃 · AI Agent 与后台界面自动化持续运行", "● Desktop session stays active — AI agents & GUI automation keep running"));
             _lblSessionNote.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
             _lblSessionNote.ForeColor = Color.FromArgb(74, 222, 128);
             _lblSessionNote.TextAlign = ContentAlignment.MiddleCenter;
@@ -1429,6 +1465,12 @@ namespace NearVeil
                 _card.Location = new Point(
                     Math.Max(0, (ClientSize.Width - _card.Width) / 2),
                     Math.Max(0, (ClientSize.Height - _card.Height) / 2));
+                try
+                {
+                    if (IsHandleCreated && _card.IsHandleCreated)
+                        _controller.UpdatePrimaryCardScreenBounds(_card.RectangleToScreen(_card.ClientRectangle));
+                }
+                catch { }
             }
             else if (!_isPrimary && _lblTitle != null)
             {
@@ -1655,6 +1697,9 @@ namespace NearVeil
         private readonly uint _currentPid = (uint)Process.GetCurrentProcess().Id;
         private IntPtr _kbHookHandle = IntPtr.Zero;
         private NativeMethods.LowLevelKeyboardProc _kbHookProc;
+        private IntPtr _mouseHookHandle = IntPtr.Zero;
+        private NativeMethods.LowLevelMouseProc _mouseHookProc;
+        private Rectangle _primaryCardScreenRect = Rectangle.Empty;
         private volatile bool _inlinePinGuardActive = false;
         private IntPtr _primaryCurtainHandle = IntPtr.Zero;
         private DateTime _lastRefocusPostAt = DateTime.MinValue;
@@ -1702,7 +1747,7 @@ namespace NearVeil
             _tickTimer.Tick += OnGuardTick;
             _tickTimer.Start();
 
-            Log(I18n.T("▶ NearVeil v2.0 已启动", "▶ NearVeil v2.0 started"));
+            Log(I18n.T("▶ NearVeil v2.1 已启动", "▶ NearVeil v2.1 started"));
             if (Config.MonitoringEnabled)
             {
                 string modeLabel = Config.AutoLockOnLeave
@@ -1878,6 +1923,13 @@ namespace NearVeil
                             Config.AutoLockOnLeave = false;
                             Config.MonitoringEnabled = true;
                             Config.ConfigVersion = 5;
+                            migrated = true;
+                        }
+                        if (Config.ConfigVersion < 6)
+                        {
+                            // v2.1 Anti-Bump Physical Input Shield (blocks bystander bumps while passing INJECTED AI/GUI input)
+                            Config.AntiBumpInputShield = true;
+                            Config.ConfigVersion = 6;
                             migrated = true;
                         }
                         if (migrated) SaveConfig();
@@ -3369,6 +3421,83 @@ namespace NearVeil
             _preDims.Clear();
         }
 
+        public void UpdatePrimaryCardScreenBounds(Rectangle screenRect)
+        {
+            _primaryCardScreenRect = screenRect;
+        }
+
+        private void InstallMouseGuard()
+        {
+            if (_mouseHookHandle != IntPtr.Zero) return;
+            if (!Config.AntiBumpInputShield) return;
+            try
+            {
+                _mouseHookProc = OnLowLevelMouse;
+                IntPtr hMod = IntPtr.Zero;
+                try
+                {
+                    using (Process cur = Process.GetCurrentProcess())
+                    using (ProcessModule mod = cur.MainModule)
+                    {
+                        if (mod != null) hMod = NativeMethods.GetModuleHandle(mod.ModuleName);
+                    }
+                }
+                catch { }
+                _mouseHookHandle = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _mouseHookProc, hMod, 0);
+            }
+            catch { }
+        }
+
+        private void UninstallMouseGuard()
+        {
+            if (_mouseHookHandle == IntPtr.Zero) return;
+            try { NativeMethods.UnhookWindowsHookEx(_mouseHookHandle); } catch { }
+            _mouseHookHandle = IntPtr.Zero;
+        }
+
+        private IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                // Active ONLY in Smart Veil (never during click-through Remote Lock so kernel HID remote tools keep working)
+                if (nCode >= 0 && IsLocked && !IsRemoteClickThrough && Config.AntiBumpInputShield)
+                {
+                    int msg = wParam.ToInt32();
+                    bool isButtonOrWheel = (msg == NativeMethods.WM_LBUTTONDOWN ||
+                                            msg == NativeMethods.WM_RBUTTONDOWN ||
+                                            msg == NativeMethods.WM_MBUTTONDOWN ||
+                                            msg == NativeMethods.WM_MOUSEWHEEL ||
+                                            msg == NativeMethods.WM_MOUSEHWHEEL ||
+                                            msg == NativeMethods.WM_XBUTTONDOWN);
+                    if (isButtonOrWheel)
+                    {
+                        NativeMethods.MSLLHOOKSTRUCT info = (NativeMethods.MSLLHOOKSTRUCT)Marshal.PtrToStructure(
+                            lParam, typeof(NativeMethods.MSLLHOOKSTRUCT));
+
+                        // CRITICAL: Always allow injected mouse input (LLMHF_INJECTED / LLMHF_LOWER_IL_INJECTED) for AI agents & GUI automation!
+                        if ((info.flags & (NativeMethods.LLMHF_INJECTED | NativeMethods.LLMHF_LOWER_IL_INJECTED)) == 0)
+                        {
+                            // Always allow clicks inside the primary curtain's inline PIN card
+                            Rectangle card = _primaryCardScreenRect;
+                            bool insideCard = !card.IsEmpty && card.Contains(info.pt.X, info.pt.Y);
+                            if (!insideCard)
+                            {
+                                DateTime now = DateTime.Now;
+                                if ((now - _lastRefocusPostAt).TotalMilliseconds >= 200)
+                                {
+                                    _lastRefocusPostAt = now;
+                                    _uiContext.Post(_ => RefocusUnlockInput(), null);
+                                }
+                                return (IntPtr)1;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return NativeMethods.CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
+        }
+
         private void InstallKeyboardGuard()
         {
             if (_kbHookHandle != IntPtr.Zero) return;
@@ -3422,16 +3551,32 @@ namespace NearVeil
                             bool altDown = (NativeMethods.GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0;
                             bool winDown = ((NativeMethods.GetAsyncKeyState((int)Keys.LWin) & 0x8000) != 0) ||
                                            ((NativeMethods.GetAsyncKeyState((int)Keys.RWin) & 0x8000) != 0);
-                            bool isEmergencyLegacy = (vk == (uint)Keys.U) && altDown &&
-                                ((NativeMethods.GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0) &&
-                                ((NativeMethods.GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0);
+                            bool ctrlDown = (NativeMethods.GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0;
+                            bool shiftDown = (NativeMethods.GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0;
+                            bool isEmergencyLegacy = (vk == (uint)Keys.U) && altDown && ctrlDown && shiftDown;
                             bool isEmergencyWinAlt = (vk == (uint)Keys.U) && altDown && winDown;
+                            bool isRealOsLock = (vk == (uint)Keys.L) && winDown && !altDown;
 
-                            if (!isModifier && !isEmergencyLegacy && !isEmergencyWinAlt)
+                            if (!isModifier && !isEmergencyLegacy && !isEmergencyWinAlt && !isRealOsLock)
                             {
+                                // Anti-Bump Shield: in Smart Veil, block physical window/desktop escape combos
+                                // (Alt+Tab, Alt+Esc, Alt+F4, Ctrl+Esc, Win+D/M/E/R/Tab/X/I/S/Q) while INJECTED AI input still passes!
+                                bool isBumpEscapeCombo = false;
+                                if (Config.AntiBumpInputShield && IsLocked && !IsRemoteClickThrough)
+                                {
+                                    if (altDown && (vk == (uint)Keys.Tab || vk == (uint)Keys.Escape || vk == (uint)Keys.F4))
+                                        isBumpEscapeCombo = true;
+                                    else if (ctrlDown && vk == (uint)Keys.Escape)
+                                        isBumpEscapeCombo = true;
+                                    else if (winDown && (vk == (uint)Keys.D || vk == (uint)Keys.M || vk == (uint)Keys.E ||
+                                                         vk == (uint)Keys.R || vk == (uint)Keys.Tab || vk == (uint)Keys.X ||
+                                                         vk == (uint)Keys.I || vk == (uint)Keys.S || vk == (uint)Keys.Q))
+                                        isBumpEscapeCombo = true;
+                                }
+
                                 // Exact-HWND focus lock: if foreground window is NOT our primary lock curtain
                                 // (blocks hidden chat windows AND even MainForm in the same process), swallow physical keystrokes!
-                                if (_primaryCurtainHandle == IntPtr.Zero || NativeMethods.GetForegroundWindow() != _primaryCurtainHandle)
+                                if (isBumpEscapeCombo || _primaryCurtainHandle == IntPtr.Zero || NativeMethods.GetForegroundWindow() != _primaryCurtainHandle)
                                 {
                                     DateTime now = DateTime.Now;
                                     if ((now - _lastRefocusPostAt).TotalMilliseconds >= 150)
@@ -3481,13 +3626,19 @@ namespace NearVeil
                 _primaryCurtainHandle = primaryForm.Handle;
                 if (!IsRemoteClickThrough) primaryForm.FocusPinBox();
             }
-            if (!IsRemoteClickThrough) InstallKeyboardGuard();
+            if (!IsRemoteClickThrough)
+            {
+                InstallKeyboardGuard();
+                InstallMouseGuard();
+            }
         }
 
         private void CloseCurtains()
         {
             _primaryCurtainHandle = IntPtr.Zero;
+            _primaryCardScreenRect = Rectangle.Empty;
             UninstallKeyboardGuard();
+            UninstallMouseGuard();
             AllowCurtainClose = true;
             foreach (LockCurtainForm f in _curtains) { try { f.Close(); f.Dispose(); } catch { } }
             _curtains.Clear();
@@ -3528,6 +3679,7 @@ namespace NearVeil
         {
             _disposed = true;
             UninstallKeyboardGuard();
+            UninstallMouseGuard();
             _cameraVerifier.Dispose();
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -4350,6 +4502,7 @@ namespace NearVeil
         private NumericUpDown _numLockRssi;
         private NumericUpDown _numUnlockRssi;
         private CheckBox _chkAutoLockOnLeave;
+        private CheckBox _chkAntiBumpShield;
         private CheckBox _chkKeepSysAwake;
         private CheckBox _chkKeepDispAwake;
         private CheckBox _chkRemotePass;
@@ -4361,7 +4514,7 @@ namespace NearVeil
         private System.Windows.Forms.Timer _refreshTimer;
 
         private const int COMPACT_HEIGHT = 408;
-        private const int EXPANDED_HEIGHT = 854;
+        private const int EXPANDED_HEIGHT = 878;
 
         public MainForm(GuardController controller)
         {
@@ -4526,7 +4679,7 @@ namespace NearVeil
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            _advPanel = UiTheme.CreateCard(20, 354, 440, 448);
+            _advPanel = UiTheme.CreateCard(20, 354, 440, 472);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
@@ -4628,6 +4781,14 @@ namespace NearVeil
             _chkAutoLockOnLeave.Location = new Point(14, y);
             _chkAutoLockOnLeave.AutoSize = true;
             p.Controls.Add(_chkAutoLockOnLeave);
+
+            y += 24;
+
+            _chkAntiBumpShield = new CheckBox();
+            _chkAntiBumpShield.Text = I18n.T("物理防误触护盾（拦旁人键鼠误碰，放行 AI 注入输入）", "Physical Anti-Bump Shield (block bystander input, pass AI injected)");
+            _chkAntiBumpShield.Location = new Point(14, y);
+            _chkAntiBumpShield.AutoSize = true;
+            p.Controls.Add(_chkAntiBumpShield);
 
             y += 28;
 
@@ -4756,6 +4917,7 @@ namespace NearVeil
             _numLockRssi.Value = Clamp(c.LockRssi, -100, -40);
             _numUnlockRssi.Value = Clamp(c.UnlockRssi, -95, -30);
             _chkAutoLockOnLeave.Checked = c.AutoLockOnLeave;
+            _chkAntiBumpShield.Checked = c.AntiBumpInputShield;
             _chkKeepSysAwake.Checked = c.KeepSystemAwake;
             _chkKeepDispAwake.Checked = c.KeepDisplayAwake;
             _chkRemotePass.Checked = c.RemoteCapturePassthrough;
@@ -4817,6 +4979,7 @@ namespace NearVeil
                 _numUnlockRssi.Value = c.UnlockRssi;
             }
             c.AutoLockOnLeave = _chkAutoLockOnLeave.Checked;
+            c.AntiBumpInputShield = _chkAntiBumpShield.Checked;
             c.KeepSystemAwake = _chkKeepSysAwake.Checked;
             c.KeepDisplayAwake = _chkKeepDispAwake.Checked;
             c.RemoteCapturePassthrough = _chkRemotePass.Checked;
