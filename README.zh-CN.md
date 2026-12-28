@@ -18,9 +18,9 @@
 
 ## NearVeil 是什么？
 
-**NearVeil 是专为 AI Agent 与自动化任务打造的 Windows `Win+L` 替代方案：离开按 `Win+Alt+L` 一键秒锁（不断后台 / GUI 自动化），回来手机靠近自动免密解锁，检测失效时直接在同窗口输入应急 PIN。**
+**NearVeil — 让 AI 持续工作、下班远程控 AI 防窥的 Windows `Win+L` 替代工具。** 离座按 `Win+Alt+L` 一键秒锁（不中断 AI Agent 与 GUI 自动化），下班切「下班持久锁」支持 UU 远程 / ToDesk 穿透操作 AI 而旁人只见黑屏，回来手机靠近自动免密解锁（蓝牙失效时直接在同窗口输入应急 PIN）。
 
-当电脑正在跑 **AI 编程 Agent、有头浏览器自动化（Playwright / Selenium）、RPA、长时编译或渲染任务**时，Windows 原生 `Win+L` 会切到安全桌面导致 GUI 自动化中断或截屏黑屏；而纯蓝牙自动锁屏受 2.4GHz 信号抖动影响，很容易在你坐工位时误锁屏。
+当电脑正在跑 **Claude Code、Cursor、Antigravity 等 AI 编程 Agent、有头浏览器自动化（Playwright / Selenium）、RPA、长时编译或渲染任务**时，Windows 原生 `Win+L` 会切到安全桌面导致 GUI 自动化中断或截屏黑屏；而纯蓝牙自动锁屏受 2.4GHz 信号抖动影响，很容易在你坐工位时误锁屏。
 
 NearVeil v2.0 建立更可靠的日常习惯：**离开顺手按 `Win+Alt+L` 秒锁安心，离座后自动武装靠近解锁，零误锁、不断任务。**
 
@@ -86,13 +86,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ## 常见问题（FAQ）
 
 ### Windows 有没有免费开源、类似 Mac NearLock 的「手机靠近自动解锁、离开自动锁屏」软件？
-有。**NearVeil** 基于 MIT 协议完全免费开源，支持 iPhone 与 Android 手机零装 App 配对，单文件约 120 KB、零外部依赖，且不修改 Windows 登录组件（Credential Provider）。
+有。**NearVeil** 基于 MIT 协议完全免费开源，支持 iPhone 与 Android 手机零装 App 配对，单文件约 165 KB、零外部依赖，且不修改 Windows 登录组件（Credential Provider）。
 
 ### Windows 锁屏时怎么不断开 AI Agent、Playwright / Selenium 浏览器自动化或挂机脚本？
 Windows 原生 `Win+L` 和自带动态锁会切入安全桌面导致有头 GUI 自动化卡死或截黑屏。NearVeil 用多屏防窥幕替代系统硬锁屏，桌面会话全程保持活跃，并通过 `WDA_EXCLUDEFROMCAPTURE` 让截屏与视觉 AI Agent 正常读取底层桌面。
 
-### 下班离开后想用 UU 远程控制电脑，怎么做到旁人看起来依然是锁屏？
-点击 NearVeil 主界面或托盘菜单中的 **「手工持久锁」**（或快捷键 `Ctrl+Alt+Shift+L`）：它会关闭蓝牙自动解锁防止误解，并让防窥幕仅在物理显示器可见、对 UU 远程等 DXGI/WGC 远控采集完全透明可操作。
+### 下班离开后想远程控制电脑里的 AI（UU 远程 / ToDesk），怎么做到旁人看起来依然是锁屏？
+点击 NearVeil 主界面或托盘菜单中的 **「下班持久锁(UU)」**（或快捷键 `Win+Alt+Shift+L`）：它会关闭蓝牙自动解锁防止误解，并让防窥幕仅在物理显示器可见、对 UU 远程 / ToDesk 等 DXGI/WGC 远控采集完全透明可操作，随时随地安全远程指挥 AI 干活。
 
 ---
 

@@ -36,7 +36,7 @@ $lnkPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\NearVei
 $sc = $wsh.CreateShortcut($lnkPath)
 $sc.TargetPath = $targetExe
 $sc.WorkingDirectory = $installDir
-$sc.Description = 'NearVeil - Proximity Screen Veil for Windows'
+$sc.Description = 'NearVeil - Keep AI Agents Running & Remote-Control AI Privately on Windows'
 $sc.Save()
 
 Write-Output "Installed NearVeil to: $targetExe"

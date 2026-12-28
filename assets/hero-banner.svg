@@ -18,9 +18,9 @@
     <polygon points="22,2 40,10 38,26 22,42 6,26 4,10" fill="#172033" stroke="#3B82F6" stroke-width="2.5"/>
     <circle cx="22" cy="21" r="6" fill="#22C55E"/>
     <text x="58" y="31" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="34" font-weight="700" fill="#F8FAFC">NearVeil</text>
-    <rect x="218" y="8" width="184" height="28" rx="14" fill="#172554" stroke="#1D4ED8" stroke-width="1"/>
-    <text x="310" y="27" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#93C5FD">85 KB · Zero Dependencies</text>
-    <text x="0" y="72" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#94A3B8">Bluetooth proximity screen veil for Windows — walk away to hide, walk back to unlock, while background &amp; GUI tasks never stop.</text>
+    <rect x="218" y="8" width="210" height="28" rx="14" fill="#172554" stroke="#1D4ED8" stroke-width="1"/>
+    <text x="323" y="27" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#93C5FD">~165 KB · Zero Dependencies</text>
+    <text x="0" y="72" font-family="Segoe UI, Arial, sans-serif" font-size="18" fill="#94A3B8">Keep AI agents running &amp; remote-control AI privately on Windows — Win+Alt+L instant veil, phone Bluetooth auto-unlock.</text>
   </g>
 
   <!-- Left Box: Traditional Win+L -->
@@ -47,9 +47,9 @@
     <rect x="20" y="18" width="178" height="26" rx="13" fill="#052E16"/>
     <text x="109" y="36" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#86EFAC">NearVeil · Proximity Curtain</text>
     <text x="20" y="76" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600" fill="#F8FAFC">Keeps Active Desktop Session 100% Alive</text>
-    <text x="20" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  AI agents, Playwright/Selenium &amp; GUI bots run uninterrupted</text>
-    <text x="20" y="138" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Walk away → instant veil  |  Walk back → auto-unlock</text>
-    <text x="20" y="166" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Zero phone app needed · Works with iPhone &amp; Android</text>
-    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#93C5FD">✓  Single 85 KB native C# binary · No Electron · No admin</text>
+    <text x="20" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Claude Code, Cursor, Antigravity &amp; Playwright run uninterrupted</text>
+    <text x="20" y="138" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Win+Alt+L instant veil  |  Walk back → phone auto-unlock</text>
+    <text x="20" y="166" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#86EFAC">✓  Remote-control AI via UU / ToDesk while onlookers see veil</text>
+    <text x="20" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#93C5FD">✓  ~165 KB native C# · No phone app · No Electron · No admin</text>
   </g>
 </svg>

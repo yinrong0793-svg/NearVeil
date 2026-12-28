@@ -18,9 +18,9 @@
 
 ## What Is NearVeil?
 
-**NearVeil is the drop-in `Win+L` replacement for AI agents & automation on Windows: press `Win+Alt+L` to hide your screen immediately without pausing background or GUI tasks, then walk back and let your phone auto-unlock it (with same-window inline PIN fallback).**
+**NearVeil — Keep AI Agents Running & Remote-Control AI Privately on Windows.** It is the drop-in `Win+L` replacement for autonomous AI workflows: press `Win+Alt+L` to hide your screen immediately without pausing AI agents or GUI automation, remote-control your AI privately after work via UU Remote / ToDesk / Parsec while onlookers only see a lock curtain, and let your phone auto-unlock on return (with same-window inline PIN fallback).
 
-Standard `Win+L` and Windows Dynamic Lock switch to the Secure Desktop (`WinSta0\Winlogon`). The moment it locks, headed browser automation (Playwright/Selenium), vision-based AI coding agents, RPA bots, and screenshot workflows freeze or fail. Worse, Bluetooth auto-lock alone fluctuates wildly indoors and triggers annoying false locks right while you are sitting at your desk.
+Standard `Win+L` and Windows Dynamic Lock switch to the Secure Desktop (`WinSta0\Winlogon`). The moment it locks, headed browser automation (Playwright/Selenium), vision-based AI coding agents (Claude Code, Cursor, Antigravity), RPA bots, and screenshot workflows freeze or fail. Worse, Bluetooth auto-lock alone fluctuates wildly indoors and triggers annoying false locks right while you are sitting at your desk.
 
 NearVeil builds a reliable, zero-false-lock habit: **lock intentionally when you leave (`Win+Alt+L`, just like `Win+L`), and enjoy effortless proximity auto-unlock on return** — all while keeping your interactive desktop session 100% alive.
 
@@ -72,7 +72,7 @@ Clean, distraction-free tray app with a 3-step setup wizard and progressive disc
 2. Double-click `NearVeil.exe`. The 3-step setup wizard guides you through pairing your phone via Windows Bluetooth, testing live signal reachability, and optionally setting a fallback PIN.
 
 ### Option B: Build from Source in 2 Seconds (Zero Tooling Needed)
-Every Windows 10/11 PC already ships with Microsoft's built-in `.NET Framework` compiler (`csc.exe`). Audit `src/NearVeil.cs` (~1,000 lines of plain C#) and compile locally without Visual Studio or .NET SDK:
+Every Windows 10/11 PC already ships with Microsoft's built-in `.NET Framework` compiler (`csc.exe`). Audit `src/NearVeil.cs` (single-file plain C#) and compile locally without Visual Studio or .NET SDK:
 
 ```powershell
 git clone https://github.com/yinrong0793-svg/NearVeil.git
@@ -102,8 +102,8 @@ Yes — **NearVeil** is free, MIT open-source, requires **no phone app** (works 
 ### How do I lock my Windows screen without breaking Playwright, Selenium, RPA, or AI coding agents?
 Standard `Win+L` and Windows Dynamic Lock switch to the Secure Desktop (`WinSta0\Winlogon`), which freezes headed browser/GUI automation and turns screenshots black. NearVeil covers all monitors with a privacy curtain while keeping `WinSta0\Default` active and using `WDA_EXCLUDEFROMCAPTURE`, so both GUI automation and screen capture continue seamlessly.
 
-### Can I still use UU Remote / ToDesk / remote desktop while my office monitor looks locked?
-Yes. Use NearVeil's **Manual Lock** mode: the curtain uses Windows' `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so physical onlookers only see the dark lock screen, while DXGI/WGC remote desktop streams see and control the real desktop underneath.
+### Can I remote-control my AI agents (UU Remote / ToDesk / Parsec) after work while my office monitor looks locked?
+Yes. Press **`Win+Alt+Shift+L`** (or click **Remote Lock**): the curtain disables Bluetooth auto-unlock and uses Windows' `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` + click-through so physical onlookers only see the dark lock screen, while remote desktop streams see and control your AI agents on the real desktop underneath.
 
 ### Why did my Android/Xiaomi phone previously trigger locks when locked right next to the PC?
 Android/HyperOS throttles BLE advertisements into 10–25s idle bursts when the screen turns off. NearVeil v1.2+ detects active PC input, checks `BLE-GATT` liveness before locking on silence, and measures your phone's real idle gap during **Calibrate Distance** (30–60s).

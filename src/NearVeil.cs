@@ -27,6 +27,10 @@ using Windows.Media.FaceAnalysis;
 using Windows.Media.MediaProperties;
 using Windows.Storage.Streams;
 
+[assembly: AssemblyTitle("NearVeil")]
+[assembly: AssemblyDescription("Keep AI Agents Running & Remote-Control AI Privately on Windows — Bluetooth Proximity Privacy Veil")]
+[assembly: AssemblyProduct("NearVeil")]
+
 namespace NearVeil
 {
     public class AppConfig
@@ -1334,7 +1338,7 @@ namespace NearVeil
             _lblSessionNote = new Label();
             _lblSessionNote.UseMnemonic = false;
             _lblSessionNote.Text = _remoteClickThrough
-                ? I18n.T("● 远程穿透已启用（UU 远程可正常操作，旁人只见锁屏）", "● Remote passthrough ON (remote desktop sees real screen; onlookers see veil)")
+                ? I18n.T("● 远程控 AI 已就绪（UU/ToDesk 正常操作桌面，旁人只见锁屏）", "● Remote-control AI ready (remote desktop sees real screen; onlookers see veil)")
                 : I18n.T("● 桌面会话保持活跃 · AI Agent 与后台界面自动化持续运行", "● Desktop session stays active — AI agents & GUI automation keep running");
             _lblSessionNote.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
             _lblSessionNote.ForeColor = Color.FromArgb(74, 222, 128);
@@ -3565,7 +3569,7 @@ namespace NearVeil
         public SetupWizardForm(GuardController controller)
         {
             _controller = controller;
-            Text = I18n.T("NearVeil · 初次配置向导", "NearVeil · Setup Wizard");
+            Text = I18n.T("NearVeil · AI 持续工作与远程控 AI 向导", "NearVeil · Setup Wizard (Keep AI Running)");
             Icon = UiTheme.GetEmbeddedExeIcon();
             Size = new Size(508, 412);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -3630,7 +3634,7 @@ namespace NearVeil
             {
                 _lblStepBadge.Text = I18n.T("步骤 1 / 3", "STEP 1 OF 3");
                 _lblHeading.Text = I18n.T("配对并选择你的手机", "Select Your Phone");
-                _lblSub.Text = I18n.T("离开按 Win+Alt+L 一键防窥（不断 AI/后台），回来手机靠近自动免密解锁。", "Press Win+Alt+L to veil (tasks keep running); auto-unlocks on return.");
+                _lblSub.Text = I18n.T("离座按 Win+Alt+L 秒锁不断 AI，下班支持远程控 AI 防窥，回来手机靠近自动解锁。", "Press Win+Alt+L to veil (AI keeps running, remote-ready); auto-unlocks on return.");
                 _btnNext.Text = I18n.T("下一步", "Next");
 
                 _lblBtStatus = new Label();
@@ -4356,13 +4360,13 @@ namespace NearVeil
         private TextBox _txtLog;
         private System.Windows.Forms.Timer _refreshTimer;
 
-        private const int COMPACT_HEIGHT = 396;
-        private const int EXPANDED_HEIGHT = 842;
+        private const int COMPACT_HEIGHT = 408;
+        private const int EXPANDED_HEIGHT = 854;
 
         public MainForm(GuardController controller)
         {
             _controller = controller;
-            Text = "NearVeil";
+            Text = I18n.T("NearVeil — 让 AI 持续工作 · 远程控 AI 防窥锁屏", "NearVeil — Keep AI Agents Running & Remote-Control Privately");
             Icon = UiTheme.GetEmbeddedExeIcon();
             Size = new Size(496, COMPACT_HEIGHT);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -4392,19 +4396,27 @@ namespace NearVeil
             lblBrand.Text = "NearVeil";
             lblBrand.Font = UiTheme.FontUi(15f, FontStyle.Bold);
             lblBrand.ForeColor = UiTheme.TextPrimary;
-            lblBrand.Location = new Point(22, 16);
+            lblBrand.Location = new Point(22, 14);
             lblBrand.AutoSize = true;
             Controls.Add(lblBrand);
+
+            Label lblTagline = new Label();
+            lblTagline.Text = I18n.T("离座秒锁不断 AI · 下班远程控 AI 防窥幕", "Keep AI Agents Alive · Remote-Control AI Privately");
+            lblTagline.Font = UiTheme.FontUi(8.4f, FontStyle.Regular);
+            lblTagline.ForeColor = UiTheme.TextMuted;
+            lblTagline.Location = new Point(23, 43);
+            lblTagline.AutoSize = true;
+            Controls.Add(lblTagline);
 
             _lblStatusPill = new Label();
             _lblStatusPill.Font = UiTheme.FontUi(9f, FontStyle.Bold);
             _lblStatusPill.TextAlign = ContentAlignment.MiddleRight;
-            _lblStatusPill.Location = new Point(200, 22);
+            _lblStatusPill.Location = new Point(200, 20);
             _lblStatusPill.Size = new Size(258, 22);
             Controls.Add(_lblStatusPill);
 
             // Primary Calm Card
-            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 56, 440, 238);
+            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 68, 440, 238);
             Controls.Add(card);
 
             Label lblCapPhone = new Label();
@@ -4491,7 +4503,7 @@ namespace NearVeil
             card.Controls.Add(_btnPinQuick);
 
             Label lblFootHint = new Label();
-            lblFootHint.Text = I18n.T("离开按 Win+Alt+L 秒锁不断 AI · 回来靠近自动解 / 同屏输 PIN 解", "Win+Alt+L to veil (AI keeps running) · Auto-unlocks on return or inline PIN");
+            lblFootHint.Text = I18n.T("离开按 Win+Alt+L 秒锁不断 AI · 下班持久锁支持远程控 AI", "Win+Alt+L: AI keeps running · Remote Lock: remote-control AI privately");
             lblFootHint.Font = UiTheme.FontUi(8.2f, FontStyle.Regular);
             lblFootHint.ForeColor = UiTheme.TextMuted;
             lblFootHint.Location = new Point(18, 192);
@@ -4509,12 +4521,12 @@ namespace NearVeil
             _btnAdvToggle.Font = UiTheme.FontUi(9f, FontStyle.Bold);
             _btnAdvToggle.TextAlign = ContentAlignment.MiddleLeft;
             _btnAdvToggle.Cursor = Cursors.Hand;
-            _btnAdvToggle.Location = new Point(18, 306);
+            _btnAdvToggle.Location = new Point(18, 318);
             _btnAdvToggle.Size = new Size(442, 30);
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            _advPanel = UiTheme.CreateCard(20, 342, 440, 448);
+            _advPanel = UiTheme.CreateCard(20, 354, 440, 448);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
