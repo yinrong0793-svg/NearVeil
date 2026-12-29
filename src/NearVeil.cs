@@ -28,10 +28,10 @@ using Windows.Media.MediaProperties;
 using Windows.Storage.Streams;
 
 [assembly: AssemblyTitle("NearVeil")]
-[assembly: AssemblyDescription("Keep AI Agents Running & Remote-Control AI Privately on Windows — Bluetooth Proximity Privacy Veil")]
+[assembly: AssemblyDescription("Keep AI Agents Running & Remote-Control AI Privately on Windows — Click-to-Verify Phone/PIN Privacy Veil with Animated Themes")]
 [assembly: AssemblyProduct("NearVeil")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyFileVersion("2.2.0.0")]
 
 namespace NearVeil
 {
@@ -64,6 +64,10 @@ namespace NearVeil
         public bool KeepDisplayAwake { get; set; }
         public bool RemoteCapturePassthrough { get; set; }
         public bool AntiBumpInputShield { get; set; }
+        public bool ClickToVerifyUnlock { get; set; }
+        public string VeilTheme { get; set; } // "AuroraWave", "RadarPulse", "NeonCurtain", "StarfieldWarp", "MinimalFade"
+        public string AccentPalette { get; set; } // "AuroraBlue", "EmeraldMint", "CyberViolet", "SunsetAmber", "RoseNeon"
+        public string CustomGreeting { get; set; }
         public string CameraAssistMode { get; set; } // "Off", "OnDemand", "Continuous"
         public string PinSalt { get; set; }
         public string PinHash { get; set; }
@@ -103,6 +107,10 @@ namespace NearVeil
             KeepDisplayAwake = true;
             RemoteCapturePassthrough = true;
             AntiBumpInputShield = true;
+            ClickToVerifyUnlock = true;
+            VeilTheme = "AuroraWave";
+            AccentPalette = "AuroraBlue";
+            CustomGreeting = "";
             CameraAssistMode = "Off";
             PinSalt = "";
             PinHash = "";
@@ -1137,26 +1145,81 @@ namespace NearVeil
         protected override bool ShowWithoutActivation { get { return true; } }
     }
 
+    public class DoubleBufferedPanel : System.Windows.Forms.Panel
+    {
+        public DoubleBufferedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
     public class LockCurtainForm : Form
     {
+        private enum VerifyPhase
+        {
+            IdleTap,
+            VerifyingPhone,
+            PinFallback,
+            UnlockAnimating
+        }
+
+        private struct VeilParticle
+        {
+            public float X;
+            public float Y;
+            public float Vx;
+            public float Vy;
+            public float Size;
+            public float Phase;
+            public float Depth;
+        }
+
+        private struct ClickRipple
+        {
+            public float X;
+            public float Y;
+            public float Age;
+        }
+
         private readonly bool _isPrimary;
         private readonly bool _persistentManual;
         private readonly bool _remoteClickThrough;
         private readonly GuardController _controller;
+        private readonly string _theme;
+        private readonly string _palette;
+        private readonly Color _accentPrimary;
+        private readonly Color _accentSecondary;
+        private readonly Color _accentGlow;
+
         private Label _lblTime;
         private Label _lblDate;
         private Label _lblTitle;
         private Label _lblStatus;
         private Label _lblSessionNote;
         private Label _lblHint;
+        private Button _btnTapVerify;
+        private Button _btnSwitchToPin;
         private System.Windows.Forms.Panel _pinWrap;
         private TextBox _txtPin;
         private Button _btnUnlock;
+        private Button _btnRetryPhone;
         private Button _btnCancelInline;
         private Label _lblError;
         private System.Windows.Forms.Timer _uiTimer;
-        private System.Windows.Forms.Panel _card;
+        private System.Windows.Forms.Timer _animTimer;
+        private DoubleBufferedPanel _card;
+
         private bool _inlinePinActive;
+        private VerifyPhase _phase;
+        private bool _verifyInFlight = false;
+        private double _baseOpacity;
+        private float _animTime = 0f;
+        private float _unlockAnimProgress = 0f;
+        private float _shakeRemaining = 0f;
+        private Point _cardBaseLocation;
+        private readonly VeilParticle[] _particles;
+        private readonly List<ClickRipple> _ripples = new List<ClickRipple>();
 
         public LockCurtainForm(Screen screen, bool isPrimary, bool persistentManual, bool remoteClickThrough, GuardController controller)
         {
@@ -1164,17 +1227,28 @@ namespace NearVeil
             _persistentManual = persistentManual;
             _remoteClickThrough = remoteClickThrough;
             _controller = controller;
-            _inlinePinActive = !_remoteClickThrough;
 
+            _theme = NormalizeTheme(controller.Config.VeilTheme);
+            _palette = NormalizePalette(controller.Config.AccentPalette);
+            ResolvePaletteColors(_palette, out _accentPrimary, out _accentSecondary, out _accentGlow);
+
+            bool useClickToVerify = !remoteClickThrough && !persistentManual && controller.Config.ClickToVerifyUnlock;
+            _phase = useClickToVerify ? VerifyPhase.IdleTap : VerifyPhase.PinFallback;
+            _inlinePinActive = !remoteClickThrough && !useClickToVerify;
+            _baseOpacity = Math.Max(0.6, Math.Min(1.0, controller.Config.OpacityPercent / 100.0));
+
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             Bounds = screen.Bounds;
             ShowInTaskbar = false;
             TopMost = true;
-            BackColor = Color.FromArgb(11, 15, 23);
+            BackColor = Color.FromArgb(9, 13, 22);
             DoubleBuffered = true;
             KeyPreview = true;
-            Opacity = Math.Max(0.6, Math.Min(1.0, controller.Config.OpacityPercent / 100.0));
+            Opacity = _baseOpacity;
+
+            _particles = InitParticles(screen.Bounds.Width, screen.Bounds.Height);
 
             if (isPrimary) BuildPrimaryUi();
             else BuildSecondaryUi();
@@ -1184,39 +1258,59 @@ namespace NearVeil
             _uiTimer.Tick += OnUiTick;
             _uiTimer.Start();
 
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 25; // smooth 40 FPS only while locked (0% CPU when unlocked)
+            _animTimer.Tick += OnAnimTick;
+            _animTimer.Start();
+
             Resize += (s, e) => CenterCard();
-            MouseDown += (s, e) => { if (_isPrimary && _inlinePinActive) FocusPinBox(); };
+            MouseDown += (s, e) => OnCurtainSurfaceClicked(e.Location, e.Button);
             KeyDown += (s, e) =>
             {
-                if (_isPrimary && _remoteClickThrough && _inlinePinActive && e.KeyCode == Keys.Escape)
+                if (!_isPrimary) return;
+                if (_remoteClickThrough && _inlinePinActive && e.KeyCode == Keys.Escape)
                 {
                     e.SuppressKeyPress = true;
                     ExitInlinePinMode();
+                    return;
+                }
+                if (!_remoteClickThrough && _phase == VerifyPhase.IdleTap && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+                {
+                    e.SuppressKeyPress = true;
+                    StartClickPhoneVerifyAsync();
                 }
             };
             KeyPress += (s, e) =>
             {
-                if (_isPrimary && _inlinePinActive && _txtPin != null && !_txtPin.Focused && !char.IsControl(e.KeyChar))
+                if (!_isPrimary || _remoteClickThrough || _phase == VerifyPhase.UnlockAnimating) return;
+                if (!char.IsControl(e.KeyChar))
                 {
-                    FocusPinBox();
-                    _txtPin.AppendText(e.KeyChar.ToString());
-                    e.Handled = true;
+                    if (_phase != VerifyPhase.PinFallback)
+                    {
+                        SwitchToPinMode(I18n.T("已切换至同屏 PIN 解锁", "Switched to same-window PIN unlock"), false);
+                    }
+                    if (_inlinePinActive && _txtPin != null && !_txtPin.Focused)
+                    {
+                        FocusPinBox();
+                        _txtPin.AppendText(e.KeyChar.ToString());
+                        e.Handled = true;
+                    }
                 }
             };
             Activated += (s, e) => UpdateFocusVisual();
             Deactivate += (s, e) => UpdateFocusVisual();
             Shown += (s, e) =>
             {
-                if (_isPrimary && _inlinePinActive)
+                if (_isPrimary)
                 {
-                    FocusPinBox();
+                    FocusCurtainWindow();
                     System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
                     t.Interval = 120;
                     t.Tick += (ts, te) =>
                     {
                         t.Stop();
                         t.Dispose();
-                        if (!IsDisposed && Visible && _inlinePinActive) FocusPinBox();
+                        if (!IsDisposed && Visible) FocusCurtainWindow();
                     };
                     t.Start();
                 }
@@ -1226,8 +1320,175 @@ namespace NearVeil
                 CenterCard();
                 ApplyCaptureAndClickThroughModes();
                 UpdateStatus();
-                UpdateInlinePinVisibility();
+                UpdatePhaseControls();
             };
+        }
+
+        public static string NormalizeTheme(string t)
+        {
+            if (t == "RadarPulse" || t == "NeonCurtain" || t == "StarfieldWarp" || t == "MinimalFade") return t;
+            return "AuroraWave";
+        }
+
+        public static string NormalizePalette(string p)
+        {
+            if (p == "EmeraldMint" || p == "CyberViolet" || p == "SunsetAmber" || p == "RoseNeon") return p;
+            return "AuroraBlue";
+        }
+
+        private static void ResolvePaletteColors(string palette, out Color primary, out Color secondary, out Color glow)
+        {
+            if (palette == "EmeraldMint")
+            {
+                primary = Color.FromArgb(16, 185, 129);
+                secondary = Color.FromArgb(52, 211, 153);
+                glow = Color.FromArgb(110, 231, 183);
+            }
+            else if (palette == "CyberViolet")
+            {
+                primary = Color.FromArgb(139, 92, 246);
+                secondary = Color.FromArgb(236, 72, 153);
+                glow = Color.FromArgb(192, 132, 252);
+            }
+            else if (palette == "SunsetAmber")
+            {
+                primary = Color.FromArgb(245, 158, 11);
+                secondary = Color.FromArgb(251, 113, 133);
+                glow = Color.FromArgb(252, 211, 77);
+            }
+            else if (palette == "RoseNeon")
+            {
+                primary = Color.FromArgb(244, 63, 94);
+                secondary = Color.FromArgb(168, 85, 247);
+                glow = Color.FromArgb(253, 164, 175);
+            }
+            else
+            {
+                primary = Color.FromArgb(59, 130, 246);
+                secondary = Color.FromArgb(34, 211, 238);
+                glow = Color.FromArgb(96, 165, 250);
+            }
+        }
+
+        private static VeilParticle[] InitParticles(int w, int h)
+        {
+            int count = 44;
+            VeilParticle[] arr = new VeilParticle[count];
+            Random rng = new Random(Environment.TickCount ^ (w * 31 + h));
+            for (int i = 0; i < count; i++)
+            {
+                arr[i] = new VeilParticle
+                {
+                    X = (float)(rng.NextDouble() * Math.Max(640, w)),
+                    Y = (float)(rng.NextDouble() * Math.Max(480, h)),
+                    Vx = (float)((rng.NextDouble() - 0.5) * 0.9),
+                    Vy = (float)(-0.35 - rng.NextDouble() * 0.85),
+                    Size = (float)(1.8 + rng.NextDouble() * 3.4),
+                    Phase = (float)(rng.NextDouble() * Math.PI * 2.0),
+                    Depth = (float)(0.25 + rng.NextDouble() * 0.95)
+                };
+            }
+            return arr;
+        }
+
+        private void OnCurtainSurfaceClicked(Point pt, MouseButtons btn)
+        {
+            if (!_isPrimary || _remoteClickThrough || _phase == VerifyPhase.UnlockAnimating) return;
+            if (btn != MouseButtons.Left) return;
+
+            _ripples.Add(new ClickRipple { X = pt.X, Y = pt.Y, Age = 0f });
+            if (_ripples.Count > 6) _ripples.RemoveAt(0);
+
+            if (_phase == VerifyPhase.IdleTap)
+            {
+                StartClickPhoneVerifyAsync();
+            }
+            else if (_inlinePinActive)
+            {
+                FocusPinBox();
+            }
+        }
+
+        private void TriggerShake()
+        {
+            _shakeRemaining = 0.28f;
+        }
+
+        public void BeginUnlockAnimation()
+        {
+            if (IsDisposed) return;
+            _phase = VerifyPhase.UnlockAnimating;
+            _unlockAnimProgress = 0f;
+            if (_isPrimary)
+            {
+                if (_lblTitle != null)
+                {
+                    _lblTitle.ForeColor = Color.FromArgb(74, 222, 128);
+                    _lblTitle.Text = I18n.T("✓ 验证通过 · 正在拉开防窥幕...", "✓ Verified · Unveiling Desktop...");
+                }
+                if (_lblError != null) _lblError.Text = "";
+                UpdatePhaseControls();
+            }
+            Invalidate();
+        }
+
+        private async void StartClickPhoneVerifyAsync()
+        {
+            if (!_isPrimary || _remoteClickThrough || _verifyInFlight || _phase == VerifyPhase.UnlockAnimating) return;
+            _verifyInFlight = true;
+            _phase = VerifyPhase.VerifyingPhone;
+            _inlinePinActive = false;
+            if (_lblError != null) _lblError.Text = "";
+            if (_card != null)
+            {
+                _ripples.Add(new ClickRipple { X = ClientSize.Width / 2f, Y = ClientSize.Height / 2f, Age = 0f });
+            }
+            UpdatePhaseControls();
+            UpdateStatus();
+
+            try
+            {
+                GuardController.ClickVerifyResult res = await _controller.VerifyPhoneForClickUnlockAsync();
+                if (IsDisposed || !Visible || !_controller.IsLocked) return;
+
+                if (res.Verified)
+                {
+                    _controller.StartAnimatedUnlock(res.Detail, false);
+                    return;
+                }
+
+                TriggerShake();
+                SwitchToPinMode(
+                    string.Format(I18n.T("未感应到附近手机（{0}）· 请直接输入 PIN 或点重试", "Phone not nearby ({0}) · Enter PIN or retry"), res.Detail),
+                    true);
+            }
+            catch
+            {
+                if (!IsDisposed && Visible && _controller.IsLocked)
+                {
+                    TriggerShake();
+                    SwitchToPinMode(I18n.T("蓝牙验证暂不可用 · 请直接输入 PIN 解锁", "Bluetooth check unavailable · Enter PIN here"), true);
+                }
+            }
+            finally
+            {
+                _verifyInFlight = false;
+            }
+        }
+
+        private void SwitchToPinMode(string reasonMsg, bool showAsWarning)
+        {
+            if (!_isPrimary || IsDisposed) return;
+            _phase = VerifyPhase.PinFallback;
+            _inlinePinActive = true;
+            _controller.SetInlinePinGuard(true);
+            UpdatePhaseControls();
+            if (_lblError != null)
+            {
+                _lblError.ForeColor = showAsWarning ? Color.FromArgb(251, 191, 36) : Color.FromArgb(148, 163, 184);
+                _lblError.Text = reasonMsg ?? "";
+            }
+            FocusPinBox();
         }
 
         private void SetClickThroughStyle(bool clickThrough)
@@ -1249,7 +1510,6 @@ namespace NearVeil
             {
                 if (_controller.Config.RemoteCapturePassthrough || _remoteClickThrough)
                 {
-                    // Visible on physical monitor, excluded from DXGI/WGC screen capture (UU Remote / ToDesk / AI screenshot tools see real desktop)
                     NativeMethods.SetWindowDisplayAffinity(Handle, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
                 }
             }
@@ -1264,10 +1524,11 @@ namespace NearVeil
         public void EnterInlinePinMode()
         {
             if (!_isPrimary || IsDisposed || !Visible) return;
+            _phase = VerifyPhase.PinFallback;
             _inlinePinActive = true;
             if (_remoteClickThrough) SetClickThroughStyle(false);
             _controller.SetInlinePinGuard(true);
-            UpdateInlinePinVisibility();
+            UpdatePhaseControls();
             if (_lblError != null) _lblError.Text = "";
             if (_txtPin != null) _txtPin.Clear();
             FocusPinBox();
@@ -1288,23 +1549,53 @@ namespace NearVeil
             _inlinePinActive = false;
             if (_txtPin != null) _txtPin.Clear();
             if (_lblError != null) _lblError.Text = "";
-            UpdateInlinePinVisibility();
+            UpdatePhaseControls();
             SetClickThroughStyle(true);
             _controller.SetInlinePinGuard(false);
         }
 
-        private void UpdateInlinePinVisibility()
+        private void UpdatePhaseControls()
         {
             if (!_isPrimary || IsDisposed) return;
-            bool showInput = _inlinePinActive;
-            if (_pinWrap != null) _pinWrap.Visible = showInput;
-            if (_btnUnlock != null) _btnUnlock.Visible = showInput;
-            if (_btnCancelInline != null) _btnCancelInline.Visible = (showInput && _remoteClickThrough);
-            if (!showInput && _remoteClickThrough && _lblHint != null)
+            bool isUnlocking = (_phase == VerifyPhase.UnlockAnimating);
+            bool showTap = (!_remoteClickThrough && (_phase == VerifyPhase.IdleTap || _phase == VerifyPhase.VerifyingPhone));
+            bool showPin = (_inlinePinActive && !isUnlocking && (_phase == VerifyPhase.PinFallback || _remoteClickThrough));
+
+            if (_btnTapVerify != null)
+            {
+                _btnTapVerify.Visible = showTap;
+                _btnTapVerify.Enabled = (_phase == VerifyPhase.IdleTap);
+                _btnTapVerify.BackColor = (_phase == VerifyPhase.VerifyingPhone) ? Color.FromArgb(30, 64, 175) : _accentPrimary;
+                _btnTapVerify.Text = (_phase == VerifyPhase.VerifyingPhone)
+                    ? I18n.T("正在感应附近手机...", "Verifying phone nearby...")
+                    : I18n.T("点击验证手机解锁（或按空格）", "Tap to Verify Phone & Unlock (Space)");
+            }
+            if (_btnSwitchToPin != null)
+            {
+                _btnSwitchToPin.Visible = showTap;
+            }
+            if (_pinWrap != null) _pinWrap.Visible = showPin;
+            if (_btnUnlock != null) _btnUnlock.Visible = showPin;
+            if (_btnRetryPhone != null) _btnRetryPhone.Visible = (showPin && !_remoteClickThrough && !_persistentManual && _controller.Config.ClickToVerifyUnlock);
+            if (_btnCancelInline != null) _btnCancelInline.Visible = (showPin && _remoteClickThrough);
+
+            if (isUnlocking && _lblHint != null)
+            {
+                _lblHint.ForeColor = Color.FromArgb(134, 239, 172);
+                _lblHint.Text = I18n.T("✦ 桌面会话全程未中断 · 欢迎回来！", "✦ Active desktop never paused · Welcome back!");
+            }
+            else if (!showPin && _remoteClickThrough && _lblHint != null)
             {
                 _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
                 _lblHint.Text = I18n.T("解锁方式：按 Win+Alt+U（或 Ctrl+Alt+Shift+U）在本屏输入 PIN 解锁",
                     "To unlock: press Win+Alt+U (or Ctrl+Alt+Shift+U) to enter PIN right here");
+            }
+            else if (showTap && _lblHint != null)
+            {
+                _lblHint.ForeColor = _accentGlow;
+                _lblHint.Text = (_phase == VerifyPhase.VerifyingPhone)
+                    ? I18n.T("● 正在检测蓝牙信号与近场距离 · 也可直接键入 PIN", "● Checking nearby phone Bluetooth · or start typing PIN anytime")
+                    : I18n.T("点击屏幕任意位置 / 按空格验证手机 · 直接打字可输 PIN", "Click anywhere or press Space to verify phone · Start typing for PIN");
             }
             else
             {
@@ -1315,8 +1606,9 @@ namespace NearVeil
         private void BuildSecondaryUi()
         {
             Label lbl = new Label();
-            lbl.Text = I18n.T("NearVeil · 屏幕已遮罩（后台任务持续运行）", "NearVeil · Screen Veiled (Background Tasks Running)");
-            lbl.ForeColor = Color.FromArgb(100, 116, 139);
+            lbl.BackColor = Color.Transparent;
+            lbl.Text = I18n.T("NearVeil · 屏幕已遮罩（AI 与后台任务持续运行）", "NearVeil · Screen Veiled (AI & Background Tasks Running)");
+            lbl.ForeColor = Color.FromArgb(148, 163, 184);
             lbl.Font = UiTheme.FontUi(13f, FontStyle.Regular);
             lbl.AutoSize = true;
             Controls.Add(lbl);
@@ -1325,76 +1617,121 @@ namespace NearVeil
 
         private void BuildPrimaryUi()
         {
-            _card = new System.Windows.Forms.Panel();
-            _card.Size = new Size(540, 424);
-            _card.BackColor = Color.FromArgb(18, 24, 38);
-            _card.MouseDown += (s, e) => { if (_inlinePinActive) FocusPinBox(); };
+            _card = new DoubleBufferedPanel();
+            _card.Size = new Size(560, 444);
+            _card.BackColor = Color.FromArgb(16, 22, 36);
+            _card.MouseDown += (s, e) => OnCurtainSurfaceClicked(new Point(_card.Left + e.X, _card.Top + e.Y), e.Button);
             _card.Paint += (s, e) =>
             {
-                using (Pen pen = new Pen(Color.FromArgb(42, 56, 80), 1))
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Color borderCol = (_phase == VerifyPhase.UnlockAnimating)
+                    ? Color.FromArgb(34, 197, 94)
+                    : ((_phase == VerifyPhase.VerifyingPhone) ? _accentSecondary : Color.FromArgb(120, _accentPrimary));
+                using (Pen pen = new Pen(borderCol, (_phase == VerifyPhase.VerifyingPhone || _phase == VerifyPhase.UnlockAnimating) ? 2f : 1.2f))
                 {
-                    e.Graphics.DrawRectangle(pen, 0, 0, _card.Width - 1, _card.Height - 1);
+                    e.Graphics.DrawRectangle(pen, 1, 1, _card.Width - 3, _card.Height - 3);
+                }
+                using (LinearGradientBrush accentBar = new LinearGradientBrush(
+                    new Rectangle(0, 0, _card.Width, 4), _accentPrimary, _accentSecondary, 0f))
+                {
+                    e.Graphics.FillRectangle(accentBar, 0, 0, _card.Width, 4);
                 }
             };
             Controls.Add(_card);
 
             _lblTime = new Label();
+            _lblTime.BackColor = Color.Transparent;
             _lblTime.Font = new Font("Segoe UI Light", 54f, FontStyle.Regular);
-            _lblTime.ForeColor = Color.FromArgb(241, 245, 249);
+            _lblTime.ForeColor = Color.FromArgb(248, 250, 252);
             _lblTime.TextAlign = ContentAlignment.MiddleCenter;
-            _lblTime.Bounds = new Rectangle(20, 20, 500, 88);
+            _lblTime.Bounds = new Rectangle(20, 22, 520, 88);
+            _lblTime.MouseDown += (s, e) => OnCurtainSurfaceClicked(new Point(_card.Left + _lblTime.Left + e.X, _card.Top + _lblTime.Top + e.Y), e.Button);
             _card.Controls.Add(_lblTime);
 
             _lblDate = new Label();
+            _lblDate.BackColor = Color.Transparent;
             _lblDate.Font = UiTheme.FontUi(11f, FontStyle.Regular);
             _lblDate.ForeColor = Color.FromArgb(148, 163, 184);
             _lblDate.TextAlign = ContentAlignment.MiddleCenter;
-            _lblDate.Bounds = new Rectangle(20, 108, 500, 26);
+            _lblDate.Bounds = new Rectangle(20, 110, 520, 26);
             _card.Controls.Add(_lblDate);
 
+            string customGreet = (_controller.Config.CustomGreeting ?? "").Trim();
             _lblTitle = new Label();
-            _lblTitle.Text = _persistentManual
-                ? I18n.T("🌙 NearVeil · 下班持久锁（UU 远程穿透 · 禁自动解锁）", "🌙 NearVeil · Persistent Lock (Remote-Ready)")
-                : I18n.T("🔒 NearVeil · 离开锁屏（手机回来自动解 / 同屏输 PIN）", "🔒 NearVeil · Privacy Veil (Auto-Unlock or PIN)");
-            _lblTitle.Font = UiTheme.FontUi(12f, FontStyle.Bold);
-            _lblTitle.ForeColor = _persistentManual ? Color.FromArgb(251, 191, 36) : Color.FromArgb(96, 165, 250);
+            _lblTitle.BackColor = Color.Transparent;
+            _lblTitle.Text = !string.IsNullOrEmpty(customGreet)
+                ? ("NearVeil · " + customGreet)
+                : (_persistentManual
+                    ? I18n.T("NearVeil · 下班持久锁（UU 远程穿透 · 禁自动解锁）", "NearVeil · Persistent Lock (Remote-Ready)")
+                    : (_controller.Config.ClickToVerifyUnlock
+                        ? I18n.T("NearVeil · 轻点验证手机或密码解锁", "NearVeil · Tap to Verify Phone or PIN")
+                        : I18n.T("NearVeil · 离开锁屏（手机回来自动解 / 同屏输 PIN）", "NearVeil · Privacy Veil (Auto-Unlock or PIN)")));
+            _lblTitle.Font = UiTheme.FontUi(12.2f, FontStyle.Bold);
+            _lblTitle.ForeColor = _persistentManual ? Color.FromArgb(251, 191, 36) : _accentGlow;
             _lblTitle.TextAlign = ContentAlignment.MiddleCenter;
-            _lblTitle.Bounds = new Rectangle(20, 150, 500, 30);
+            _lblTitle.Bounds = new Rectangle(20, 150, 520, 30);
             _card.Controls.Add(_lblTitle);
 
             _lblStatus = new Label();
+            _lblStatus.BackColor = Color.Transparent;
             _lblStatus.Font = UiTheme.FontUi(9.5f, FontStyle.Regular);
             _lblStatus.ForeColor = Color.FromArgb(203, 213, 225);
             _lblStatus.TextAlign = ContentAlignment.MiddleCenter;
-            _lblStatus.Bounds = new Rectangle(24, 184, 492, 42);
+            _lblStatus.Bounds = new Rectangle(24, 184, 512, 42);
             _card.Controls.Add(_lblStatus);
 
             _lblSessionNote = new Label();
+            _lblSessionNote.BackColor = Color.Transparent;
             _lblSessionNote.UseMnemonic = false;
             _lblSessionNote.Text = _remoteClickThrough
                 ? I18n.T("● 远程控 AI 已就绪（UU/ToDesk 正常操作桌面，旁人只见锁屏）", "● Remote-control AI ready (remote desktop sees real screen; onlookers see veil)")
                 : (_controller.Config.AntiBumpInputShield
                     ? I18n.T("● AI Agent 与自动化持续运行 · 物理防误触护盾已开启（放行 AI 注入输入）", "● AI agents & GUI bots keep running · Physical anti-bump shield ON (INJECTED passes)")
                     : I18n.T("● 桌面会话保持活跃 · AI Agent 与后台界面自动化持续运行", "● Desktop session stays active — AI agents & GUI automation keep running"));
-            _lblSessionNote.Font = UiTheme.FontUi(9.2f, FontStyle.Regular);
+            _lblSessionNote.Font = UiTheme.FontUi(9.1f, FontStyle.Regular);
             _lblSessionNote.ForeColor = Color.FromArgb(74, 222, 128);
             _lblSessionNote.TextAlign = ContentAlignment.MiddleCenter;
-            _lblSessionNote.Bounds = new Rectangle(20, 232, 500, 26);
+            _lblSessionNote.Bounds = new Rectangle(20, 232, 520, 26);
             _card.Controls.Add(_lblSessionNote);
 
-            bool hasPin = !string.IsNullOrEmpty(_controller.Config.PinHash);
-
             _lblHint = new Label();
+            _lblHint.BackColor = Color.Transparent;
             _lblHint.Font = UiTheme.FontUi(9f, FontStyle.Regular);
             _lblHint.ForeColor = Color.FromArgb(148, 163, 184);
             _lblHint.TextAlign = ContentAlignment.MiddleCenter;
-            _lblHint.Bounds = new Rectangle(20, 276, 500, 26);
+            _lblHint.Bounds = new Rectangle(20, 272, 520, 26);
             _card.Controls.Add(_lblHint);
 
-            // ALWAYS build inline PIN / manual unlock controls right inside this same window (ZERO popup dialogs!)
+            _btnTapVerify = new Button();
+            _btnTapVerify.TabStop = false;
+            _btnTapVerify.FlatStyle = FlatStyle.Flat;
+            _btnTapVerify.FlatAppearance.BorderSize = 0;
+            _btnTapVerify.BackColor = _accentPrimary;
+            _btnTapVerify.ForeColor = Color.White;
+            _btnTapVerify.Font = UiTheme.FontUi(10.5f, FontStyle.Bold);
+            _btnTapVerify.Cursor = Cursors.Hand;
+            _btnTapVerify.Bounds = new Rectangle(110, 308, 340, 44);
+            _btnTapVerify.Click += (s, e) => StartClickPhoneVerifyAsync();
+            _card.Controls.Add(_btnTapVerify);
+
+            _btnSwitchToPin = new Button();
+            _btnSwitchToPin.TabStop = false;
+            _btnSwitchToPin.Text = I18n.T("改用 PIN 密码解锁", "Use PIN Instead");
+            _btnSwitchToPin.FlatStyle = FlatStyle.Flat;
+            _btnSwitchToPin.FlatAppearance.BorderSize = 0;
+            _btnSwitchToPin.BackColor = Color.Transparent;
+            _btnSwitchToPin.ForeColor = Color.FromArgb(148, 163, 184);
+            _btnSwitchToPin.Font = UiTheme.FontUi(8.8f, FontStyle.Underline);
+            _btnSwitchToPin.Cursor = Cursors.Hand;
+            _btnSwitchToPin.Bounds = new Rectangle(190, 358, 180, 26);
+            _btnSwitchToPin.Click += (s, e) => SwitchToPinMode("", false);
+            _card.Controls.Add(_btnSwitchToPin);
+
+            bool hasPin = !string.IsNullOrEmpty(_controller.Config.PinHash);
             if (hasPin)
             {
-                int startX = _remoteClickThrough ? 76 : 124;
+                bool hasThirdBtn = _remoteClickThrough || (!_persistentManual && _controller.Config.ClickToVerifyUnlock);
+                int startX = hasThirdBtn ? 70 : 134;
                 _pinWrap = new System.Windows.Forms.Panel();
                 _pinWrap.Bounds = new Rectangle(startX, 310, 194, 40);
                 _pinWrap.BackColor = UiTheme.StatusAmber;
@@ -1424,6 +1761,7 @@ namespace NearVeil
                 _btnUnlock.TabStop = false;
                 _btnUnlock.Text = I18n.T("解锁", "Unlock");
                 UiTheme.StylePrimaryButton(_btnUnlock);
+                _btnUnlock.BackColor = _accentPrimary;
                 _btnUnlock.Bounds = new Rectangle(startX + 204, 312, 92, 36);
                 _btnUnlock.Click += (s, e) => TryManualUnlock();
                 _card.Controls.Add(_btnUnlock);
@@ -1434,9 +1772,19 @@ namespace NearVeil
                     _btnCancelInline.TabStop = false;
                     _btnCancelInline.Text = I18n.T("返回穿透", "Back");
                     UiTheme.StyleSecondaryButton(_btnCancelInline);
-                    _btnCancelInline.Bounds = new Rectangle(startX + 304, 312, 84, 36);
+                    _btnCancelInline.Bounds = new Rectangle(startX + 304, 312, 108, 36);
                     _btnCancelInline.Click += (s, e) => ExitInlinePinMode();
                     _card.Controls.Add(_btnCancelInline);
+                }
+                else if (!_persistentManual && _controller.Config.ClickToVerifyUnlock)
+                {
+                    _btnRetryPhone = new Button();
+                    _btnRetryPhone.TabStop = false;
+                    _btnRetryPhone.Text = I18n.T("重试感应手机", "Retry Phone");
+                    UiTheme.StyleSecondaryButton(_btnRetryPhone);
+                    _btnRetryPhone.Bounds = new Rectangle(startX + 304, 312, 112, 36);
+                    _btnRetryPhone.Click += (s, e) => StartClickPhoneVerifyAsync();
+                    _card.Controls.Add(_btnRetryPhone);
                 }
             }
             else
@@ -1445,16 +1793,18 @@ namespace NearVeil
                 _btnUnlock.TabStop = false;
                 _btnUnlock.Text = I18n.T("手动解锁（蓝牙失效兜底）", "Unlock Manually");
                 UiTheme.StylePrimaryButton(_btnUnlock);
-                _btnUnlock.Bounds = new Rectangle(150, 312, 240, 36);
+                _btnUnlock.BackColor = _accentPrimary;
+                _btnUnlock.Bounds = new Rectangle(160, 312, 240, 36);
                 _btnUnlock.Click += (s, e) => TryManualUnlock();
                 _card.Controls.Add(_btnUnlock);
             }
 
             _lblError = new Label();
+            _lblError.BackColor = Color.Transparent;
             _lblError.Font = UiTheme.FontUi(9f, FontStyle.Regular);
             _lblError.ForeColor = Color.FromArgb(248, 113, 113);
             _lblError.TextAlign = ContentAlignment.MiddleCenter;
-            _lblError.Bounds = new Rectangle(24, 362, 492, 26);
+            _lblError.Bounds = new Rectangle(24, 390, 512, 28);
             _card.Controls.Add(_lblError);
         }
 
@@ -1462,13 +1812,17 @@ namespace NearVeil
         {
             if (_isPrimary && _card != null)
             {
-                _card.Location = new Point(
+                _cardBaseLocation = new Point(
                     Math.Max(0, (ClientSize.Width - _card.Width) / 2),
                     Math.Max(0, (ClientSize.Height - _card.Height) / 2));
+                _card.Location = _cardBaseLocation;
                 try
                 {
                     if (IsHandleCreated && _card.IsHandleCreated)
+                    {
                         _controller.UpdatePrimaryCardScreenBounds(_card.RectangleToScreen(_card.ClientRectangle));
+                        _controller.UpdatePrimaryScreenBounds(Bounds);
+                    }
                 }
                 catch { }
             }
@@ -1480,9 +1834,28 @@ namespace NearVeil
             }
         }
 
+        public void FocusCurtainWindow()
+        {
+            if (!_isPrimary || IsDisposed || !Visible) return;
+            if (_inlinePinActive)
+            {
+                FocusPinBox();
+            }
+            else if (!_remoteClickThrough)
+            {
+                NativeMethods.ForceForegroundWindow(Handle);
+                Activate();
+            }
+        }
+
         public void FocusPinBox()
         {
-            if (!_isPrimary || !_inlinePinActive || IsDisposed || !Visible) return;
+            if (!_isPrimary || IsDisposed || !Visible) return;
+            if (!_inlinePinActive)
+            {
+                SwitchToPinMode("", false);
+                return;
+            }
             NativeMethods.ForceForegroundWindow(Handle);
             Activate();
             if (_txtPin != null && !_txtPin.IsDisposed) _txtPin.Focus();
@@ -1499,10 +1872,10 @@ namespace NearVeil
                 return;
             }
             bool focused = _txtPin.Focused && NativeMethods.GetForegroundWindow() == Handle;
-            _pinWrap.BackColor = focused ? UiTheme.AccentBlue : UiTheme.StatusAmber;
-            _lblHint.ForeColor = focused ? Color.FromArgb(147, 197, 253) : Color.FromArgb(251, 191, 36);
+            _pinWrap.BackColor = focused ? _accentPrimary : UiTheme.StatusAmber;
+            _lblHint.ForeColor = focused ? _accentGlow : Color.FromArgb(251, 191, 36);
             _lblHint.Text = focused
-                ? I18n.T("✓ 同屏密码框已锁定焦点，直接输 PIN 按回车解锁（蓝牙失效随时可用）", "✓ Same-window PIN box focused — type PIN + Enter anytime")
+                ? I18n.T("✓ 同屏密码框已锁定焦点，直接输 PIN 按回车解锁", "✓ Same-window PIN box focused — type PIN + Enter anytime")
                 : I18n.T("⚠ 请点击密码框聚焦（后台误输入已自动拦截）", "⚠ Click PIN box to focus (background typing blocked)");
         }
 
@@ -1513,12 +1886,17 @@ namespace NearVeil
                 string pin = _txtPin != null ? _txtPin.Text : "";
                 if (!SecurityHelper.VerifyPin(pin, _controller.Config))
                 {
-                    if (_lblError != null) _lblError.Text = I18n.T("PIN 不正确，请重试", "Incorrect PIN, try again");
+                    TriggerShake();
+                    if (_lblError != null)
+                    {
+                        _lblError.ForeColor = Color.FromArgb(248, 113, 113);
+                        _lblError.Text = I18n.T("PIN 不正确，请重试", "Incorrect PIN, try again");
+                    }
                     if (_txtPin != null) { _txtPin.Clear(); _txtPin.Focus(); }
                     return;
                 }
             }
-            _controller.Unlock(I18n.T("手动解锁", "Manual unlock"), true);
+            _controller.StartAnimatedUnlock(I18n.T("手动解锁", "Manual unlock"), true);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -1530,15 +1908,257 @@ namespace NearVeil
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        private void OnAnimTick(object sender, EventArgs e)
+        {
+            if (IsDisposed || !Visible) return;
+            float dt = 0.025f;
+            _animTime += dt;
+
+            float speedMul = (_phase == VerifyPhase.VerifyingPhone) ? 2.6f : ((_phase == VerifyPhase.UnlockAnimating) ? 5.2f : 1.0f);
+            int cw = Math.Max(1, ClientSize.Width);
+            int ch = Math.Max(1, ClientSize.Height);
+            float cx = cw * 0.5f;
+            float cy = ch * 0.5f;
+
+            for (int i = 0; i < _particles.Length; i++)
+            {
+                VeilParticle p = _particles[i];
+                if (_theme == "StarfieldWarp")
+                {
+                    float dx = p.X - cx;
+                    float dy = p.Y - cy;
+                    if (Math.Abs(dx) < 1f && Math.Abs(dy) < 1f) { dx = 2f; dy = 1f; }
+                    float radial = (0.014f + 0.024f * p.Depth) * speedMul;
+                    p.X += dx * radial;
+                    p.Y += dy * radial;
+                    if (p.X < 0 || p.X > cw || p.Y < 0 || p.Y > ch)
+                    {
+                        double ang = p.Phase + _animTime * 1.7;
+                        float r = 18f + (i % 9) * 14f;
+                        p.X = cx + (float)(Math.Cos(ang) * r);
+                        p.Y = cy + (float)(Math.Sin(ang) * r);
+                    }
+                }
+                else if (_theme == "NeonCurtain")
+                {
+                    p.Y += (1.1f + p.Depth * 1.6f) * speedMul;
+                    if (p.Y > ch + 10) { p.Y = -10; p.X = (p.X + 97f) % cw; }
+                }
+                else
+                {
+                    p.X += p.Vx * speedMul + (float)Math.Sin(_animTime * 0.9f + p.Phase) * 0.35f;
+                    p.Y += p.Vy * speedMul;
+                    if (p.Y < -8) { p.Y = ch + 8; p.X = (p.X + 131f) % cw; }
+                    if (p.X < -8) p.X = cw + 8;
+                    else if (p.X > cw + 8) p.X = -8;
+                }
+                _particles[i] = p;
+            }
+
+            for (int i = _ripples.Count - 1; i >= 0; i--)
+            {
+                ClickRipple r = _ripples[i];
+                r.Age += dt;
+                if (r.Age > 0.95f) _ripples.RemoveAt(i);
+                else _ripples[i] = r;
+            }
+
+            if (_isPrimary && _card != null && _shakeRemaining > 0f)
+            {
+                _shakeRemaining = Math.Max(0f, _shakeRemaining - dt);
+                int dx = _shakeRemaining > 0f ? (int)Math.Round(Math.Sin(_shakeRemaining * 55f) * 10f * (_shakeRemaining / 0.28f)) : 0;
+                _card.Location = new Point(_cardBaseLocation.X + dx, _cardBaseLocation.Y);
+            }
+
+            if (_phase == VerifyPhase.UnlockAnimating)
+            {
+                _unlockAnimProgress = Math.Min(1f, _unlockAnimProgress + dt / 0.42f);
+                float ease = 1f - (1f - _unlockAnimProgress) * (1f - _unlockAnimProgress);
+                try { Opacity = Math.Max(0.02, _baseOpacity * (1.0 - ease * 0.96)); } catch { }
+                if (_isPrimary && _card != null)
+                {
+                    int lift = (int)(ease * 42f);
+                    _card.Location = new Point(_cardBaseLocation.X, _cardBaseLocation.Y - lift);
+                }
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(9, 13, 22)))
+                g.FillRectangle(bg, 0, 0, w, h);
+
+            if (_theme == "AuroraWave")
+            {
+                PaintAuroraWave(g, w, h);
+            }
+            else if (_theme == "RadarPulse")
+            {
+                PaintRadarPulse(g, w, h, cx, cy);
+            }
+            else if (_theme == "NeonCurtain")
+            {
+                PaintNeonCurtain(g, w, h);
+            }
+            else if (_theme == "StarfieldWarp")
+            {
+                PaintStarfieldWarp(g, cx, cy);
+            }
+            else
+            {
+                PaintMinimalFade(g, cx, cy);
+            }
+
+            if (_phase == VerifyPhase.VerifyingPhone || _phase == VerifyPhase.UnlockAnimating)
+            {
+                Color ringCol = (_phase == VerifyPhase.UnlockAnimating) ? Color.FromArgb(74, 222, 128) : _accentSecondary;
+                for (int k = 0; k < 3; k++)
+                {
+                    float t = ((_animTime * 1.15f + k * 0.33f) % 1f);
+                    float radius = 150f + t * 290f;
+                    int alpha = Math.Max(0, Math.Min(180, (int)((1f - t) * 165f)));
+                    using (Pen p = new Pen(Color.FromArgb(alpha, ringCol), 2.5f))
+                        g.DrawEllipse(p, cx - radius, cy - radius, radius * 2f, radius * 2f);
+                }
+            }
+
+            foreach (ClickRipple r in _ripples)
+            {
+                float t = Math.Min(1f, r.Age / 0.95f);
+                float rad = 14f + t * 180f;
+                int alpha = Math.Max(0, (int)((1f - t) * 170f));
+                using (Pen p = new Pen(Color.FromArgb(alpha, _accentGlow), 2.2f))
+                    g.DrawEllipse(p, r.X - rad, r.Y - rad, rad * 2f, rad * 2f);
+            }
+        }
+
+        private void PaintAuroraWave(Graphics g, int w, int h)
+        {
+            for (int band = 0; band < 3; band++)
+            {
+                PointF[] pts = new PointF[16];
+                float baseY = h * (0.20f + band * 0.28f);
+                float amp = 38f + band * 16f;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    float x = (float)i / (pts.Length - 1) * w;
+                    float y = baseY + (float)Math.Sin(_animTime * (0.85f + band * 0.25f) + i * 0.65f + band) * amp;
+                    pts[i] = new PointF(x, y);
+                }
+                Color c = (_phase == VerifyPhase.UnlockAnimating) ? Color.FromArgb(52, 211, 153) : ((band % 2 == 0) ? _accentPrimary : _accentSecondary);
+                int alpha = (_phase == VerifyPhase.UnlockAnimating) ? 95 : 46;
+                using (Pen pen = new Pen(Color.FromArgb(alpha, c), 44f - band * 8f))
+                {
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawCurve(pen, pts, 0.5f);
+                }
+            }
+            for (int i = 0; i < _particles.Length; i++)
+            {
+                VeilParticle p = _particles[i];
+                int a = 70 + (int)((Math.Sin(_animTime * 2.2f + p.Phase) * 0.5 + 0.5) * 120);
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(a, i % 3 == 0 ? _accentGlow : Color.White)))
+                    g.FillEllipse(br, p.X, p.Y, p.Size, p.Size);
+            }
+        }
+
+        private void PaintRadarPulse(Graphics g, int w, int h, float cx, float cy)
+        {
+            float maxR = Math.Min(w, h) * 0.48f;
+            for (int r = 1; r <= 5; r++)
+            {
+                float rad = maxR * r / 5f;
+                using (Pen pen = new Pen(Color.FromArgb(32, _accentPrimary), 1.2f))
+                    g.DrawEllipse(pen, cx - rad, cy - rad, rad * 2f, rad * 2f);
+            }
+            float sweepDeg = (_animTime * ((_phase == VerifyPhase.VerifyingPhone) ? 185f : 58f)) % 360f;
+            using (SolidBrush wedge = new SolidBrush(Color.FromArgb(34, _accentSecondary)))
+                g.FillPie(wedge, cx - maxR, cy - maxR, maxR * 2f, maxR * 2f, sweepDeg, 36f);
+
+            float pulseT = (_animTime * 0.55f) % 1f;
+            float pRad = pulseT * maxR;
+            using (Pen pulsePen = new Pen(Color.FromArgb((int)((1f - pulseT) * 140), _accentGlow), 2f))
+                g.DrawEllipse(pulsePen, cx - pRad, cy - pRad, pRad * 2f, pRad * 2f);
+
+            for (int i = 0; i < _particles.Length; i++)
+            {
+                VeilParticle p = _particles[i];
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(95, _accentGlow)))
+                    g.FillEllipse(br, p.X, p.Y, 2.5f, 2.5f);
+            }
+        }
+
+        private void PaintNeonCurtain(Graphics g, int w, int h)
+        {
+            float splitOffset = (_phase == VerifyPhase.UnlockAnimating) ? (_unlockAnimProgress * w * 0.52f) : 0f;
+            int stripes = 12;
+            float stripeW = (float)w / stripes;
+            for (int i = 0; i < stripes; i++)
+            {
+                float shift = (i < stripes / 2) ? -splitOffset : splitOffset;
+                float x = i * stripeW + shift;
+                int a = 14 + (int)((Math.Sin(_animTime * 1.4f + i * 0.8f) * 0.5 + 0.5) * 26);
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(a, i % 2 == 0 ? _accentPrimary : _accentSecondary)))
+                    g.FillRectangle(br, x, 0, stripeW - 4, h);
+            }
+            if (splitOffset > 2f)
+            {
+                using (Pen seam = new Pen(Color.FromArgb(200, Color.FromArgb(74, 222, 128)), 4f))
+                {
+                    g.DrawLine(seam, w * 0.5f - splitOffset, 0, w * 0.5f - splitOffset, h);
+                    g.DrawLine(seam, w * 0.5f + splitOffset, 0, w * 0.5f + splitOffset, h);
+                }
+            }
+            for (int i = 0; i < _particles.Length; i++)
+            {
+                VeilParticle p = _particles[i];
+                using (Pen streak = new Pen(Color.FromArgb(115, i % 2 == 0 ? _accentSecondary : _accentPrimary), 1.8f))
+                    g.DrawLine(streak, p.X, p.Y, p.X, p.Y + 12f + p.Depth * 14f);
+            }
+        }
+
+        private void PaintStarfieldWarp(Graphics g, float cx, float cy)
+        {
+            float stretch = (_phase == VerifyPhase.VerifyingPhone) ? 0.10f : ((_phase == VerifyPhase.UnlockAnimating) ? 0.22f : 0.03f);
+            for (int i = 0; i < _particles.Length; i++)
+            {
+                VeilParticle p = _particles[i];
+                float dx = p.X - cx;
+                float dy = p.Y - cy;
+                int a = Math.Min(230, (int)(90 + p.Depth * 130));
+                Color c = (i % 4 == 0) ? _accentGlow : Color.White;
+                using (Pen trail = new Pen(Color.FromArgb(a, c), 1.2f + p.Depth * 1.4f))
+                    g.DrawLine(trail, p.X, p.Y, p.X - dx * stretch, p.Y - dy * stretch);
+            }
+        }
+
+        private void PaintMinimalFade(Graphics g, float cx, float cy)
+        {
+            float breath = (float)(Math.Sin(_animTime * 1.3f) * 0.5 + 0.5);
+            float rad = 260f + breath * 50f;
+            using (Pen halo = new Pen(Color.FromArgb(28 + (int)(breath * 28), _accentPrimary), 24f))
+                g.DrawEllipse(halo, cx - rad, cy - rad, rad * 2f, rad * 2f);
+        }
+
         private void OnUiTick(object sender, EventArgs e)
         {
             UpdateStatus();
-            if (_isPrimary && _inlinePinActive && !IsDisposed && Visible && NativeMethods.GetForegroundWindow() != Handle)
+            if (_isPrimary && _inlinePinActive && _phase != VerifyPhase.UnlockAnimating && !IsDisposed && Visible && NativeMethods.GetForegroundWindow() != Handle)
             {
                 FocusPinBox();
             }
             UpdateFocusVisual();
-            if (!IsDisposed && Visible)
+            if (!IsDisposed && Visible && _phase != VerifyPhase.UnlockAnimating)
             {
                 NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
@@ -1553,7 +2173,8 @@ namespace NearVeil
             _lblDate.Text = I18n.IsZh
                 ? now.ToString("yyyy年MM月dd日  dddd")
                 : now.ToString("dddd, MMM dd, yyyy", CultureInfo.InvariantCulture);
-            _lblStatus.Text = _controller.GetLockScreenStatusText();
+            if (_phase != VerifyPhase.UnlockAnimating)
+                _lblStatus.Text = _controller.GetLockScreenStatusText();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1564,6 +2185,7 @@ namespace NearVeil
                 return;
             }
             if (_uiTimer != null) { _uiTimer.Stop(); _uiTimer.Dispose(); _uiTimer = null; }
+            if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); _animTimer = null; }
             base.OnFormClosing(e);
         }
     }
@@ -1700,6 +2322,8 @@ namespace NearVeil
         private IntPtr _mouseHookHandle = IntPtr.Zero;
         private NativeMethods.LowLevelMouseProc _mouseHookProc;
         private Rectangle _primaryCardScreenRect = Rectangle.Empty;
+        private Rectangle _primaryScreenBounds = Rectangle.Empty;
+        private bool _unlockAnimInFlight = false;
         private volatile bool _inlinePinGuardActive = false;
         private IntPtr _primaryCurtainHandle = IntPtr.Zero;
         private DateTime _lastRefocusPostAt = DateTime.MinValue;
@@ -1747,12 +2371,14 @@ namespace NearVeil
             _tickTimer.Tick += OnGuardTick;
             _tickTimer.Start();
 
-            Log(I18n.T("▶ NearVeil v2.1 已启动", "▶ NearVeil v2.1 started"));
+            Log(I18n.T("▶ NearVeil v2.2 已启动", "▶ NearVeil v2.2 started"));
             if (Config.MonitoringEnabled)
             {
-                string modeLabel = Config.AutoLockOnLeave
-                    ? I18n.T("含自动离开锁", "Auto-lock + Auto-unlock")
-                    : I18n.T("手动锁屏(Win+Alt+L) + 靠近自动解锁", "Manual-Lock (Win+Alt+L) + Auto-Unlock");
+                string modeLabel = Config.ClickToVerifyUnlock
+                    ? I18n.T("手动锁屏(Win+Alt+L) + 点击验证手机/PIN", "Manual-Lock (Win+Alt+L) + Click-to-Verify Phone/PIN")
+                    : (Config.AutoLockOnLeave
+                        ? I18n.T("含自动离开锁", "Auto-lock + Auto-unlock")
+                        : I18n.T("手动锁屏(Win+Alt+L) + 靠近自动解锁", "Manual-Lock (Win+Alt+L) + Auto-Unlock"));
                 Log(string.Format(I18n.T("● 已就绪 · 模式={0} · 手机={1} · 解锁≥{2} / 离开判定<{3} dBm",
                     "● Ready · mode={0} · phone={1} · unlock>={2} / leave<{3} dBm"),
                     modeLabel, GetTargetDisplay(), Config.UnlockRssi, Config.LockRssi));
@@ -1835,6 +2461,17 @@ namespace NearVeil
             if (!Config.MonitoringEnabled)
                 return I18n.T("已锁屏 · 靠近自动解锁已暂停 · 可直接同屏输 PIN",
                     "Veiled · Auto-unlock paused · Enter PIN right here");
+
+            if (Config.ClickToVerifyUnlock)
+            {
+                double sinceBleTap = LastBlePacketTime == DateTime.MinValue ? 999 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+                string liveRssi = (sinceBleTap <= 20 && EffectiveRssi < 0)
+                    ? string.Format(" · {0} dBm", EffectiveRssi)
+                    : "";
+                return string.Format(I18n.T("已锁屏守护中 · {0}{1} · 轻点画面验证手机或输入 PIN",
+                    "Veiled & guarding · {0}{1} · Tap anywhere to verify phone or enter PIN"),
+                    GetTargetDisplay(), liveRssi);
+            }
 
             if (!IsAutoUnlockArmed)
                 return I18n.T("已手动锁屏 · 拿手机离开工位后激活自动解锁（也可直接同屏输 PIN）",
@@ -1932,6 +2569,18 @@ namespace NearVeil
                             Config.ConfigVersion = 6;
                             migrated = true;
                         }
+                        if (Config.ConfigVersion < 7)
+                        {
+                            // v2.2 Click-to-Verify Phone/PIN + Customizable Lively Animated Veil Themes
+                            Config.ClickToVerifyUnlock = true;
+                            if (string.IsNullOrEmpty(Config.VeilTheme)) Config.VeilTheme = "AuroraWave";
+                            if (string.IsNullOrEmpty(Config.AccentPalette)) Config.AccentPalette = "AuroraBlue";
+                            if (Config.CustomGreeting == null) Config.CustomGreeting = "";
+                            Config.ConfigVersion = 7;
+                            migrated = true;
+                        }
+                        Config.VeilTheme = LockCurtainForm.NormalizeTheme(Config.VeilTheme);
+                        Config.AccentPalette = LockCurtainForm.NormalizePalette(Config.AccentPalette);
                         if (migrated) SaveConfig();
                         return;
                     }
@@ -1939,7 +2588,7 @@ namespace NearVeil
             }
             catch { }
             Config = new AppConfig();
-            Config.ConfigVersion = 5;
+            Config.ConfigVersion = 7;
             SaveConfig();
         }
 
@@ -3001,6 +3650,14 @@ namespace NearVeil
                     return;
                 }
 
+                // v2.2 Click-to-Verify mode: stay deterministically locked until user taps the veil (0 accidental unlocks!)
+                if (Config.ClickToVerifyUnlock)
+                {
+                    if (!hasFreshBle && sinceBle >= 45.0) RestartBleWatcher("locked_click_verify_silent");
+                    LastStateMessage = GetLockScreenStatusText();
+                    return;
+                }
+
                 // Leave-Armed State Machine: after a manual lock while standing at desk, wait until the
                 // phone actually moves away or goes quiet once before arming proximity auto-unlock!
                 if (!IsAutoUnlockArmed)
@@ -3244,6 +3901,110 @@ namespace NearVeil
             finally { _probeRunning = false; }
         }
 
+        public class ClickVerifyResult
+        {
+            public bool Verified { get; set; }
+            public string Detail { get; set; }
+        }
+
+        public async Task<ClickVerifyResult> VerifyPhoneForClickUnlockAsync()
+        {
+            if (Config.Mode == "WiFiPing")
+            {
+                string host = (Config.PingHost ?? "").Trim();
+                if (string.IsNullOrEmpty(host))
+                    return new ClickVerifyResult { Verified = false, Detail = I18n.T("未设置局域网 IP", "No LAN IP set") };
+                bool ok = await Task.Run(() =>
+                {
+                    try { using (Ping p = new Ping()) { PingReply r = p.Send(host, 1500); return r != null && r.Status == IPStatus.Success; } }
+                    catch { return false; }
+                });
+                return new ClickVerifyResult
+                {
+                    Verified = ok,
+                    Detail = ok ? I18n.T("点击验证手机在线 (LAN)", "Click-verified phone online (LAN)") : I18n.T("局域网未响应", "LAN unreachable")
+                };
+            }
+
+            if (Config.TargetAddress == 0)
+                return new ClickVerifyResult { Verified = false, Detail = I18n.T("未绑定手机", "No phone paired") };
+
+            // Fast path: fresh desk-range BLE packet already in cache (show crisp 260ms pulse before unveiling)
+            DateTime now = DateTime.Now;
+            double sinceBle = LastBlePacketTime == DateTime.MinValue ? 999 : (now - LastBlePacketTime).TotalSeconds;
+            bool fastNear = sinceBle <= 12.0 && EffectiveRssi < 0 &&
+                (EffectiveRssi >= Config.UnlockRssi || (_unlockRecoveryStreak >= 2 && EffectiveRssi >= Config.LockRssi + 6));
+            if (fastNear)
+            {
+                await Task.Delay(260);
+                return new ClickVerifyResult
+                {
+                    Verified = true,
+                    Detail = string.Format(I18n.T("点击验证手机在附近（{0} dBm）", "Click-verified phone nearby ({0} dBm)"), EffectiveRssi)
+                };
+            }
+
+            // Active window (~2.4s): fire parallel over-the-air GATT wakeup probe while polling fresh BLE packets
+            Task<BluetoothHelper.ProbeResult> gattTask = BluetoothHelper.ProbePhoneOverTheAirAsync(
+                Config.TargetAddress, Config.TargetBleAddress, Config.TargetName, 2200);
+
+            DateTime deadline = DateTime.Now.AddMilliseconds(2400);
+            while (DateTime.Now < deadline)
+            {
+                await Task.Delay(120);
+                DateTime cur = DateTime.Now;
+                double age = LastBlePacketTime == DateTime.MinValue ? 999 : (cur - LastBlePacketTime).TotalSeconds;
+                if (age <= 8.0 && EffectiveRssi < 0 &&
+                    (EffectiveRssi >= Config.UnlockRssi || (_lastBurstRssi < 0 && _lastBurstRssi >= Config.LockRssi + 6)))
+                {
+                    return new ClickVerifyResult
+                    {
+                        Verified = true,
+                        Detail = string.Format(I18n.T("点击验证手机在附近（{0} dBm）", "Click-verified phone nearby ({0} dBm)"), EffectiveRssi)
+                    };
+                }
+                if (gattTask.IsCompleted) break;
+            }
+
+            BluetoothHelper.ProbeResult gattRes = null;
+            if (gattTask.IsCompleted && !gattTask.IsFaulted && !gattTask.IsCanceled)
+                gattRes = gattTask.Result;
+
+            double finalAge = LastBlePacketTime == DateTime.MinValue ? 999 : (DateTime.Now - LastBlePacketTime).TotalSeconds;
+            bool explicitlyFar = (finalAge <= 15.0 && EffectiveRssi < 0 && EffectiveRssi < Config.LockRssi);
+
+            if (gattRes != null && gattRes.Reachable && !explicitlyFar)
+            {
+                return new ClickVerifyResult
+                {
+                    Verified = true,
+                    Detail = string.Format(I18n.T("点击验证手机在线 [{0} {1}ms]", "Click-verified phone reachable [{0} {1}ms]"), gattRes.Source, gattRes.ElapsedMs)
+                };
+            }
+
+            string failReason = explicitlyFar
+                ? string.Format(I18n.T("信号偏远 {0} dBm", "Too far {0} dBm"), EffectiveRssi)
+                : I18n.T("蓝牙无响应或手机较远", "No nearby BLE signal");
+            return new ClickVerifyResult { Verified = false, Detail = failReason };
+        }
+
+        public void StartAnimatedUnlock(string reason, bool isManual)
+        {
+            if (!IsLocked || _unlockAnimInFlight) return;
+            _unlockAnimInFlight = true;
+            foreach (LockCurtainForm f in _curtains) f.BeginUnlockAnimation();
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = 430;
+            t.Tick += (s, e) =>
+            {
+                t.Stop();
+                t.Dispose();
+                _unlockAnimInFlight = false;
+                Unlock(reason, isManual);
+            };
+            t.Start();
+        }
+
         public void LockAutoUnlockReady()
         {
             if (IsLocked) return;
@@ -3334,14 +4095,7 @@ namespace NearVeil
                 return;
             }
             // ZERO separate popup dialogs! Always enter/focus PIN input INSIDE the lock curtain itself.
-            if (IsRemoteClickThrough)
-            {
-                foreach (var c in _curtains) c.EnterInlinePinMode();
-            }
-            else
-            {
-                foreach (var c in _curtains) c.FocusPinBox();
-            }
+            foreach (var c in _curtains) c.EnterInlinePinMode();
         }
 
         public void Unlock(string reason, bool isManual)
@@ -3426,6 +4180,11 @@ namespace NearVeil
             _primaryCardScreenRect = screenRect;
         }
 
+        public void UpdatePrimaryScreenBounds(Rectangle screenRect)
+        {
+            _primaryScreenBounds = screenRect;
+        }
+
         private void InstallMouseGuard()
         {
             if (_mouseHookHandle != IntPtr.Zero) return;
@@ -3477,10 +4236,13 @@ namespace NearVeil
                         // CRITICAL: Always allow injected mouse input (LLMHF_INJECTED / LLMHF_LOWER_IL_INJECTED) for AI agents & GUI automation!
                         if ((info.flags & (NativeMethods.LLMHF_INJECTED | NativeMethods.LLMHF_LOWER_IL_INJECTED)) == 0)
                         {
-                            // Always allow clicks inside the primary curtain's inline PIN card
+                            // Allow clicks inside the PIN card, and in Click-to-Verify mode allow left-click anywhere on the solid primary curtain (zero leak underneath!)
                             Rectangle card = _primaryCardScreenRect;
                             bool insideCard = !card.IsEmpty && card.Contains(info.pt.X, info.pt.Y);
-                            if (!insideCard)
+                            bool isTapOnPrimaryCurtain = (msg == NativeMethods.WM_LBUTTONDOWN) &&
+                                Config.ClickToVerifyUnlock && !_primaryScreenBounds.IsEmpty &&
+                                _primaryScreenBounds.Contains(info.pt.X, info.pt.Y);
+                            if (!insideCard && !isTapOnPrimaryCurtain)
                             {
                                 DateTime now = DateTime.Now;
                                 if ((now - _lastRefocusPostAt).TotalMilliseconds >= 200)
@@ -3599,7 +4361,7 @@ namespace NearVeil
         {
             if (IsLocked && (_inlinePinGuardActive || !IsRemoteClickThrough))
             {
-                foreach (LockCurtainForm f in _curtains) f.FocusPinBox();
+                foreach (LockCurtainForm f in _curtains) f.FocusCurtainWindow();
             }
         }
 
@@ -3619,12 +4381,12 @@ namespace NearVeil
                 if (isPrimary) primaryForm = form;
                 else form.Show();
             }
-            // Show primary curtain LAST so secondary monitors never steal focus from the PIN box
+            // Show primary curtain LAST so secondary monitors never steal focus from the PIN box / tap CTA
             if (primaryForm != null)
             {
                 primaryForm.Show();
                 _primaryCurtainHandle = primaryForm.Handle;
-                if (!IsRemoteClickThrough) primaryForm.FocusPinBox();
+                if (!IsRemoteClickThrough) primaryForm.FocusCurtainWindow();
             }
             if (!IsRemoteClickThrough)
             {
@@ -3637,6 +4399,8 @@ namespace NearVeil
         {
             _primaryCurtainHandle = IntPtr.Zero;
             _primaryCardScreenRect = Rectangle.Empty;
+            _primaryScreenBounds = Rectangle.Empty;
+            _unlockAnimInFlight = false;
             UninstallKeyboardGuard();
             UninstallMouseGuard();
             AllowCurtainClose = true;
@@ -4489,18 +5253,22 @@ namespace NearVeil
         private Button _btnPinQuick;
         private Button _btnCalibrate;
         private Button _btnAdvToggle;
+        private ComboBox _cmbVeilTheme;
+        private ComboBox _cmbAccentPalette;
 
         private System.Windows.Forms.Panel _advPanel;
         private ComboBox _cmbPreset;
         private ComboBox _cmbMode;
         private ComboBox _cmbCamAssist;
         private TextBox _txtPingHost;
+        private TextBox _txtCustomGreeting;
         private NumericUpDown _numLeaveGrace;
         private NumericUpDown _numSilentTol;
         private NumericUpDown _numProbeInterval;
         private NumericUpDown _numOpacity;
         private NumericUpDown _numLockRssi;
         private NumericUpDown _numUnlockRssi;
+        private CheckBox _chkClickToVerify;
         private CheckBox _chkAutoLockOnLeave;
         private CheckBox _chkAntiBumpShield;
         private CheckBox _chkKeepSysAwake;
@@ -4513,8 +5281,8 @@ namespace NearVeil
         private TextBox _txtLog;
         private System.Windows.Forms.Timer _refreshTimer;
 
-        private const int COMPACT_HEIGHT = 408;
-        private const int EXPANDED_HEIGHT = 878;
+        private const int COMPACT_HEIGHT = 446;
+        private const int EXPANDED_HEIGHT = 966;
 
         public MainForm(GuardController controller)
         {
@@ -4569,7 +5337,7 @@ namespace NearVeil
             Controls.Add(_lblStatusPill);
 
             // Primary Calm Card
-            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 68, 440, 238);
+            System.Windows.Forms.Panel card = UiTheme.CreateCard(20, 68, 440, 274);
             Controls.Add(card);
 
             Label lblCapPhone = new Label();
@@ -4655,18 +5423,58 @@ namespace NearVeil
             _btnPinQuick.Click += (s, e) => PromptQuickPin();
             card.Controls.Add(_btnPinQuick);
 
+            Label lblTheme = new Label();
+            lblTheme.Text = I18n.T("锁屏特效：", "Theme:");
+            lblTheme.Font = UiTheme.FontUi(8.6f, FontStyle.Bold);
+            lblTheme.ForeColor = UiTheme.TextSecondary;
+            lblTheme.Location = new Point(18, 189);
+            lblTheme.AutoSize = true;
+            card.Controls.Add(lblTheme);
+
+            _cmbVeilTheme = new ComboBox();
+            _cmbVeilTheme.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbVeilTheme.Location = new Point(82, 185);
+            _cmbVeilTheme.Size = new Size(146, 25);
+            _cmbVeilTheme.Items.Add(I18n.T("极光波纹 (默认)", "Aurora Wave"));
+            _cmbVeilTheme.Items.Add(I18n.T("星际声呐雷达", "Radar Pulse"));
+            _cmbVeilTheme.Items.Add(I18n.T("赛博霓虹幕布", "Neon Curtain"));
+            _cmbVeilTheme.Items.Add(I18n.T("星空跃迁星轨", "Starfield Warp"));
+            _cmbVeilTheme.Items.Add(I18n.T("极简呼吸微光", "Minimal Fade"));
+            _cmbVeilTheme.SelectedIndexChanged += (s, e) => OnThemeQuickChanged();
+            card.Controls.Add(_cmbVeilTheme);
+
+            Label lblPal = new Label();
+            lblPal.Text = I18n.T("配色：", "Color:");
+            lblPal.Font = UiTheme.FontUi(8.6f, FontStyle.Bold);
+            lblPal.ForeColor = UiTheme.TextSecondary;
+            lblPal.Location = new Point(240, 189);
+            lblPal.AutoSize = true;
+            card.Controls.Add(lblPal);
+
+            _cmbAccentPalette = new ComboBox();
+            _cmbAccentPalette.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cmbAccentPalette.Location = new Point(286, 185);
+            _cmbAccentPalette.Size = new Size(136, 25);
+            _cmbAccentPalette.Items.Add(I18n.T("极光蓝", "Aurora Blue"));
+            _cmbAccentPalette.Items.Add(I18n.T("翡翠绿", "Emerald Mint"));
+            _cmbAccentPalette.Items.Add(I18n.T("赛博紫", "Cyber Violet"));
+            _cmbAccentPalette.Items.Add(I18n.T("日落橙", "Sunset Amber"));
+            _cmbAccentPalette.Items.Add(I18n.T("玫瑰粉", "Rose Neon"));
+            _cmbAccentPalette.SelectedIndexChanged += (s, e) => OnThemeQuickChanged();
+            card.Controls.Add(_cmbAccentPalette);
+
             Label lblFootHint = new Label();
-            lblFootHint.Text = I18n.T("离开按 Win+Alt+L 秒锁不断 AI · 下班持久锁支持远程控 AI", "Win+Alt+L: AI keeps running · Remote Lock: remote-control AI privately");
+            lblFootHint.Text = I18n.T("离开按 Win+Alt+L 秒锁不断 AI · 回来轻点画面验证手机或 PIN 解锁", "Win+Alt+L: veil (AI keeps running) · Tap veil to verify phone or PIN");
             lblFootHint.Font = UiTheme.FontUi(8.2f, FontStyle.Regular);
             lblFootHint.ForeColor = UiTheme.TextMuted;
-            lblFootHint.Location = new Point(18, 192);
+            lblFootHint.Location = new Point(18, 224);
             lblFootHint.AutoSize = true;
             card.Controls.Add(lblFootHint);
 
             // Progressive Disclosure Toggle
             _btnAdvToggle = new Button();
             _btnAdvToggle.UseMnemonic = false;
-            _btnAdvToggle.Text = I18n.T("▸ 高级设置与锁屏日志（距离档位、阈值、保活）", "▸ Advanced Settings & Logs (Range, Thresholds, Keep-Awake)");
+            _btnAdvToggle.Text = I18n.T("▸ 高级设置与锁屏日志（寄语、验证模式、阈值、保活）", "▸ Advanced Settings & Logs (Greeting, Verify Mode, Thresholds)");
             _btnAdvToggle.FlatStyle = FlatStyle.Flat;
             _btnAdvToggle.FlatAppearance.BorderSize = 0;
             _btnAdvToggle.BackColor = UiTheme.BgPage;
@@ -4674,12 +5482,12 @@ namespace NearVeil
             _btnAdvToggle.Font = UiTheme.FontUi(9f, FontStyle.Bold);
             _btnAdvToggle.TextAlign = ContentAlignment.MiddleLeft;
             _btnAdvToggle.Cursor = Cursors.Hand;
-            _btnAdvToggle.Location = new Point(18, 318);
+            _btnAdvToggle.Location = new Point(18, 354);
             _btnAdvToggle.Size = new Size(442, 30);
             _btnAdvToggle.Click += (s, e) => ToggleAdvanced();
             Controls.Add(_btnAdvToggle);
 
-            _advPanel = UiTheme.CreateCard(20, 354, 440, 472);
+            _advPanel = UiTheme.CreateCard(20, 390, 440, 524);
             _advPanel.Visible = false;
             Controls.Add(_advPanel);
             BuildAdvancedContent(_advPanel);
@@ -4776,6 +5584,14 @@ namespace NearVeil
 
             y += 30;
 
+            _chkClickToVerify = new CheckBox();
+            _chkClickToVerify.Text = I18n.T("点击锁屏后再验证手机或密码（推荐 · 零误解）", "Click veil first to verify phone or PIN (recommended)");
+            _chkClickToVerify.Location = new Point(14, y);
+            _chkClickToVerify.AutoSize = true;
+            p.Controls.Add(_chkClickToVerify);
+
+            y += 24;
+
             _chkAutoLockOnLeave = new CheckBox();
             _chkAutoLockOnLeave.Text = I18n.T("启用自动离开锁屏（可选，2.4GHz 蓝牙易抖动）", "Enable auto-lock on leave (optional, BLE may jitter)");
             _chkAutoLockOnLeave.Location = new Point(14, y);
@@ -4790,7 +5606,20 @@ namespace NearVeil
             _chkAntiBumpShield.AutoSize = true;
             p.Controls.Add(_chkAntiBumpShield);
 
-            y += 28;
+            y += 26;
+
+            Label lblGreet = new Label();
+            lblGreet.Text = I18n.T("锁屏寄语：", "Greeting:");
+            lblGreet.Location = new Point(14, y + 3);
+            lblGreet.AutoSize = true;
+            p.Controls.Add(lblGreet);
+
+            _txtCustomGreeting = new TextBox();
+            _txtCustomGreeting.Location = new Point(92, y);
+            _txtCustomGreeting.Size = new Size(332, 24);
+            p.Controls.Add(_txtCustomGreeting);
+
+            y += 30;
 
             _chkKeepSysAwake = new CheckBox();
             _chkKeepSysAwake.Text = I18n.T("防止睡眠", "Keep Awake");
@@ -4910,20 +5739,47 @@ namespace NearVeil
             else _cmbCamAssist.SelectedIndex = 0;
 
             _txtPingHost.Text = c.PingHost ?? "";
+            _txtCustomGreeting.Text = c.CustomGreeting ?? "";
             _numLeaveGrace.Value = Clamp(c.LeaveGraceSeconds, 5, 180);
             _numSilentTol.Value = Clamp(c.BleSilentTimeoutSeconds, 15, 120);
             _numProbeInterval.Value = Clamp(c.ProbeIntervalSeconds, 3, 30);
             _numOpacity.Value = Clamp(c.OpacityPercent, 60, 100);
             _numLockRssi.Value = Clamp(c.LockRssi, -100, -40);
             _numUnlockRssi.Value = Clamp(c.UnlockRssi, -95, -30);
+            _chkClickToVerify.Checked = c.ClickToVerifyUnlock;
             _chkAutoLockOnLeave.Checked = c.AutoLockOnLeave;
             _chkAntiBumpShield.Checked = c.AntiBumpInputShield;
             _chkKeepSysAwake.Checked = c.KeepSystemAwake;
             _chkKeepDispAwake.Checked = c.KeepDisplayAwake;
             _chkRemotePass.Checked = c.RemoteCapturePassthrough;
             _chkAutoStart.Checked = BluetoothHelper.IsAutoStartEnabled();
+
+            string[] themes = { "AuroraWave", "RadarPulse", "NeonCurtain", "StarfieldWarp", "MinimalFade" };
+            int tIdx = Array.IndexOf(themes, LockCurtainForm.NormalizeTheme(c.VeilTheme));
+            if (_cmbVeilTheme != null) _cmbVeilTheme.SelectedIndex = tIdx >= 0 ? tIdx : 0;
+
+            string[] palettes = { "AuroraBlue", "EmeraldMint", "CyberViolet", "SunsetAmber", "RoseNeon" };
+            int pIdx = Array.IndexOf(palettes, LockCurtainForm.NormalizePalette(c.AccentPalette));
+            if (_cmbAccentPalette != null) _cmbAccentPalette.SelectedIndex = pIdx >= 0 ? pIdx : 0;
+
             UpdateAdvFieldStates();
             CheckDynLock();
+        }
+
+        private void OnThemeQuickChanged()
+        {
+            if (_cmbVeilTheme == null || _cmbAccentPalette == null) return;
+            if (_cmbVeilTheme.SelectedIndex < 0 || _cmbAccentPalette.SelectedIndex < 0) return;
+            string[] themes = { "AuroraWave", "RadarPulse", "NeonCurtain", "StarfieldWarp", "MinimalFade" };
+            string[] palettes = { "AuroraBlue", "EmeraldMint", "CyberViolet", "SunsetAmber", "RoseNeon" };
+            string nt = themes[Math.Min(themes.Length - 1, _cmbVeilTheme.SelectedIndex)];
+            string np = palettes[Math.Min(palettes.Length - 1, _cmbAccentPalette.SelectedIndex)];
+            if (_controller.Config.VeilTheme != nt || _controller.Config.AccentPalette != np)
+            {
+                _controller.Config.VeilTheme = nt;
+                _controller.Config.AccentPalette = np;
+                _controller.SaveConfig();
+            }
         }
 
         private void UpdateAdvFieldStates()
@@ -4967,6 +5823,7 @@ namespace NearVeil
             else c.CameraAssistMode = "Off";
 
             c.PingHost = _txtPingHost.Text.Trim();
+            c.CustomGreeting = _txtCustomGreeting.Text.Trim();
             c.LeaveGraceSeconds = (int)_numLeaveGrace.Value;
             c.BleSilentTimeoutSeconds = (int)_numSilentTol.Value;
             c.ProbeIntervalSeconds = (int)_numProbeInterval.Value;
@@ -4978,6 +5835,7 @@ namespace NearVeil
                 c.UnlockRssi = Math.Min(-30, c.LockRssi + 6);
                 _numUnlockRssi.Value = c.UnlockRssi;
             }
+            c.ClickToVerifyUnlock = _chkClickToVerify.Checked;
             c.AutoLockOnLeave = _chkAutoLockOnLeave.Checked;
             c.AntiBumpInputShield = _chkAntiBumpShield.Checked;
             c.KeepSystemAwake = _chkKeepSysAwake.Checked;
@@ -5063,6 +5921,11 @@ namespace NearVeil
                 if (_controller.Config.AutoLockOnLeave)
                 {
                     _lblStatusPill.Text = I18n.T("● 守护中（自动锁+解）", "● Guarding (Auto)");
+                    _lblStatusPill.ForeColor = UiTheme.StatusGreen;
+                }
+                else if (_controller.Config.ClickToVerifyUnlock)
+                {
+                    _lblStatusPill.Text = I18n.T("● 就绪（点击验证手机/PIN）", "● Ready (Tap-to-Verify)");
                     _lblStatusPill.ForeColor = UiTheme.StatusGreen;
                 }
                 else

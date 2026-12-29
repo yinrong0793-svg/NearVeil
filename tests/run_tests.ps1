@@ -47,6 +47,13 @@ try {
     }
     Pass "Standalone 1-line local source-compile installer verified"
 
+    foreach ($sym in @('ClickToVerifyUnlock','VerifyPhoneForClickUnlockAsync','StartAnimatedUnlock','AuroraWave','RadarPulse','NeonCurtain','StarfieldWarp','MinimalFade','DoubleBufferedPanel','FocusCurtainWindow')) {
+        if ($src -notmatch [regex]::Escape($sym)) {
+            Fail "v2.2 symbol missing: $sym"
+        }
+    }
+    Pass "v2.2 Click-to-Verify Phone/PIN + 5 animated themes + double-buffered card invariants present"
+
     if ($src -notmatch 'ResumePersistedLock\(\)' -or $src -notmatch 'Config\.PersistedLockMode = "None"') {
         Fail "Lock-state persistence (PersistedLockMode + ResumePersistedLock) missing"
     }
@@ -106,6 +113,10 @@ class TestConfig {
     public int ConfigVersion { get; set; }
     public bool AutoLockOnLeave { get; set; }
     public bool AntiBumpInputShield { get; set; }
+    public bool ClickToVerifyUnlock { get; set; }
+    public string VeilTheme { get; set; }
+    public string AccentPalette { get; set; }
+    public string CustomGreeting { get; set; }
     public string PersistedLockMode { get; set; }
     public bool PersistedLockArmed { get; set; }
     public string PersistedLockSinceIso { get; set; }
@@ -212,23 +223,41 @@ class Win32SelfTest {
             f.Close();
         }
 
-        // 3. JSON persistence round-trip
+        // 3. JSON persistence round-trip (v2.2 ConfigVersion 7)
         JavaScriptSerializer ser = new JavaScriptSerializer();
         TestConfig cfg = new TestConfig {
-            ConfigVersion = 6,
+            ConfigVersion = 7,
             AutoLockOnLeave = false,
             AntiBumpInputShield = true,
+            ClickToVerifyUnlock = true,
+            VeilTheme = "StarfieldWarp",
+            AccentPalette = "CyberViolet",
+            CustomGreeting = "AI Building...",
             PersistedLockMode = "Smart",
             PersistedLockArmed = true,
             PersistedLockSinceIso = "2026-12-25T19:00:00.0000000+08:00"
         };
         string json = ser.Serialize(cfg);
         TestConfig back = ser.Deserialize<TestConfig>(json);
-        if (back.ConfigVersion != 6 || back.AutoLockOnLeave || !back.AntiBumpInputShield || back.PersistedLockMode != "Smart" || !back.PersistedLockArmed) {
+        if (back.ConfigVersion != 7 || back.AutoLockOnLeave || !back.AntiBumpInputShield || !back.ClickToVerifyUnlock ||
+            back.VeilTheme != "StarfieldWarp" || back.AccentPalette != "CyberViolet" || back.CustomGreeting != "AI Building..." ||
+            back.PersistedLockMode != "Smart" || !back.PersistedLockArmed) {
             Console.WriteLine("ERR: JSON round-trip mismatch");
             return 8;
         }
-        Console.WriteLine("OK: PersistedLockMode & AntiBumpInputShield JSON round-trip verified");
+        Console.WriteLine("OK: v2.2 ConfigVersion 7 JSON round-trip verified");
+
+        // 4. Off-screen GDI+ animated theme paint smoke test (ensures zero paint/Graphics exceptions)
+        using (Bitmap bmp = new Bitmap(320, 180))
+        using (Graphics g = Graphics.FromImage(bmp)) {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(9, 13, 22))) g.FillRectangle(bg, 0, 0, 320, 180);
+            PointF[] pts = { new PointF(0, 60), new PointF(100, 30), new PointF(220, 90), new PointF(320, 50) };
+            using (Pen pen = new Pen(Color.FromArgb(60, 59, 130, 246), 18f)) { pen.LineJoin = System.Drawing.Drawing2D.LineJoin.Round; g.DrawCurve(pen, pts, 0.5f); }
+            using (SolidBrush wedge = new SolidBrush(Color.FromArgb(34, 34, 211, 238))) g.FillPie(wedge, 80, 10, 160, 160, 45f, 36f);
+            using (System.Drawing.Drawing2D.LinearGradientBrush bar = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 320, 4), Color.FromArgb(59, 130, 246), Color.FromArgb(34, 211, 238), 0f)) g.FillRectangle(bar, 0, 0, 320, 4);
+        }
+        Console.WriteLine("OK: Off-screen GDI+ theme primitives verified");
         return 0;
     }
 }
